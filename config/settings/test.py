@@ -4,6 +4,7 @@ from .base import *  # noqa: F403
 SECRET_KEY = "test-only-secret-key"
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 SMS_BACKEND = "fake"
+CUSTOMER_SMS_BACKEND = "fake"
 
 
 CACHES = {

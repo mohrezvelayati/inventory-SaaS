@@ -6,6 +6,7 @@ from stores.services import MembershipResolutionError, get_current_membership
 
 
 class CustomerSerializer(serializers.ModelSerializer):
+    sms_consent = serializers.SerializerMethodField()
 
     class Meta:
         model = Customer
@@ -15,6 +16,7 @@ class CustomerSerializer(serializers.ModelSerializer):
             'phone_number',
             'gender',
             'age',
+            'sms_consent',
             'total_items_purchased',
             'created_at',
             'updated_at',
@@ -30,6 +32,9 @@ class CustomerSerializer(serializers.ModelSerializer):
         read_only=True,
         default=0,
     )
+
+    def get_sms_consent(self, obj) -> bool:
+        return True
 
 
     def validate_phone_number(self, phone_number):

@@ -134,7 +134,7 @@ user unless proven otherwise.
 | --- | --- |
 | `users` | Custom user, normal registration, current-user profile |
 | `stores` | Store tenant, membership, roles, capabilities, invitations |
-| `catalog` | Categories, products, size variants, prices |
+| `catalog` | Categories, products, optional-size variants, prices |
 | `inventory` | Stock balance mutation and movement audit trail |
 | `customers` | Tenant-scoped customer CRUD |
 | `sales` | Draft invoices, items, checkout, cancellation |
@@ -184,6 +184,7 @@ User
         └── MembershipPermission ── Permission
 
 Store
+  ├── StoreSmsSettings
   ├── StoreInvitation
   ├── Category
   ├── Product ── ProductVariant ── InventoryMovement
@@ -211,6 +212,11 @@ Important constraints:
 - A Sale has at most one NotificationEvent for each event type.
 - Store `notification_email` is optional. An empty value disables outbound sale
   email events for that store.
+- Store SMS settings are one-to-one, disabled by default, and allow a 5-minute
+  to 30-day post-purchase delay.
+- All current-store customers are eligible for SMS in this MVP. The Customer
+  API exposes read-only `sms_consent: true` only for frontend compatibility;
+  the value is not stored or editable.
 
 The central tenant resolver is `stores.services.get_current_membership(user)`.
 It deliberately uses `.get()`, never `.first()`. No active-store selector exists
@@ -475,15 +481,39 @@ internal outbox record; no notification API is exposed.
 | GET | `/dashboard/` |
 | GET | `/dashboard/reports/` |
 
+Manager-only notification endpoints:
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET/PATCH | `/notifications/sms-settings/` | Per-store post-purchase SMS toggle, delay, template, variables, and preview |
+| GET | `/notifications/sms-events/` | Tenant-scoped paginated SMS schedule/delivery history |
+| GET | `/notifications/sms-audience/` | Current-store customers filtered by search, gender, age, and completed-purchase date |
+| GET/POST | `/notifications/sms-campaigns/` | List campaigns or create a selected/all-matching personalized campaign |
+| GET | `/notifications/sms-campaigns/{campaign_id}/recipients/` | Paginated per-recipient campaign delivery audit |
+
+Manual campaigns are manager-only and tenant-scoped. `selected` campaigns take
+explicit `customer_ids`; `all_matching` campaigns store and apply the validated
+audience filters. Templates allow only `{customer_name}` and `{store_name}`, and
+the rendered text, phone number, and customer name are snapshotted per
+recipient. The default campaign cap is 500 recipients. Campaign creation
+commits before Celery dispatch is enqueued; the worker rechecks that the
+customer still exists in the same store and records pending/sent/failed/
+cancelled state, attempts, provider ID, and error for every recipient.
+
 Customer records carry `full_name`, `phone_number` (required), `gender`
 (required, `male`|`female`, with `آقا`/`خانم` labels), an optional `age`
-(`PositiveIntegerField`, null allowed), and `total_items_purchased` — an
+(`PositiveIntegerField`, null allowed), read-only compatibility value
+`sms_consent: true`, and `total_items_purchased` — an
 aggregated read-only count of the total item quantity across that customer's
 COMPLETED sales (DRAFT/CANCELLED sales are excluded; customers with none get
 `0`). The customer list supports `search` by name or phone, an exact `gender`
 query filter, and an inclusive `age` range via `age_min`/`age_max` (either
 bound is optional). Invalid values (`gender` outside `male`/`female`,
 non-integer age bounds, or `age_min` greater than `age_max`) return 400.
+
+Users with `manage_wanted` may read the tenant-scoped customer list so they can
+select the required customer while recording demand. Creating or changing
+customers still requires `manage_customers`.
 
 Each wanted registration may carry one optional reference image. The image is
 stored on `WantedCustomerRequest`, not on the aggregated `WantedProduct`, so
@@ -557,26 +587,30 @@ Never expose manual `sale` movement creation.
 
 ### Product, size, and first-stock workflow
 
-`Product` is the reusable catalog identity; `ProductVariant` is a size with its
-own purchase/sale prices; stock exists only on a variant. Keep these creation
-steps separate:
+`Product` is the reusable catalog identity; `ProductVariant` is the stock and
+price identity. Its `size` is a string for sized goods and `null` for sizeless
+goods; stock never moves directly on `Product`.
 
 1. The product form creates only name, description, and categories with
    `POST /catalog/products/`. A successful new product normally returns
    `variants: []`.
 2. The inventory form first selects a product. Products with no variants must
    remain selectable.
-3. For an existing size, the form creates only an `InventoryMovement` through
-   `POST /inventory/movements/create/`.
-4. A user with both `manage_inventory` and `manage_catalog` may select "new
-   size". The frontend first creates it through
-   `POST /catalog/product/{product_id}/variants/`, then records its first stock
-   movement through the normal inventory endpoint.
-5. Suggested prices come from the selected product's variant with the greatest
-   ID and remain editable. A product without variants has blank price fields.
-6. If variant creation succeeds but movement creation fails, do not delete the
-   zero-stock variant. Select that variant in the form, explain what happened,
-   and let retry submit only the movement request.
+3. `POST /inventory/purchases/batch/` updates existing variants and atomically
+   creates missing variants plus their first purchase movements.
+4. Sized items send `size`; a sizeless item sends `without_size: true` and does
+   not send a size. The API returns `size: null` and `without_size: true`.
+5. A product may have multiple sized variants or exactly one sizeless variant,
+   never a mixture. Serializer validation, the service, and database constraints
+   all enforce this invariant.
+6. Existing direct variant and movement endpoints remain supported for product
+   detail and manual adjustments.
+
+The batch-purchase UI has no default size group. After selecting a product,
+the user explicitly chooses `کتونی`, `شلوار`, or `لباس`; the picker then shows
+only that group's configured sizes. Changing the group clears pending size
+quantities so hidden selections cannot be submitted. It may instead select the
+explicit `بدون سایز` option, which maps to `without_size: true`.
 
 Creating a zero-stock variant from Product Detail remains supported. Variant
 sizes are trimmed and must be non-blank and unique per product; validation or a
@@ -623,6 +657,27 @@ still authoritative.
   exponential delays of 10, 20, and 40 seconds.
 - Cancellation is allowed only from completed state, restores stock through
   positive adjustments, and marks the sale cancelled.
+- If the store has enabled sale follow-up SMS and the sale has a customer,
+  checkout also creates one `sale_followup_sms` event in the same transaction.
+  Its due time and rendered message/recipient snapshot are stored in
+  PostgreSQL; it is not held as a long Redis countdown task.
+- Celery Beat dispatches due SMS event IDs once per minute. The worker rechecks
+  sale status, store settings, and customer existence before delivery.
+- Cancelling the sale cancels its pending/failed follow-up SMS. Deleting the
+  customer or disabling store settings also prevents delivery.
+- SMS templates allow only `customer_name`, `store_name`, `sale_number`,
+  `total_amount`, and `purchase_date`. Settings changes affect future sales;
+  already scheduled messages keep their audit snapshot.
+- SMS.ir is the production customer-message provider. Credentials and sender
+  line are platform environment secrets, never per-store API fields. Provider
+  acceptance is recorded as `sent`; delivery receipts are outside the MVP.
+- Managers may also send one-time manual campaigns to selected customers or
+  all customers matching search, gender, age, and completed-sale date filters.
+  Each message is rendered from a per-recipient snapshot using
+  only `customer_name` and `store_name`. Creation and delivery are separated by
+  an on-commit Celery enqueue, and the periodic dispatcher recovers pending
+  recipients after a broker interruption. Scheduled/recurring campaigns are
+  intentionally outside the MVP.
 
 ### Wanted demand
 
@@ -699,6 +754,9 @@ changing the visual language.
 - Invalidate relevant TanStack Query keys after mutations.
 - Use the shared pagination envelope for paginated endpoints.
 - Use `getAllResults()` only when a complete selector list is required.
+- Editable monetary inputs show a Persian amount-in-words hint ending in
+  `تومان`. This is display-only; numeric validation and business rules remain
+  authoritative in the backend.
 - After invitation registration, store JWT, call `refreshUser()`, then navigate.
 - Accept login `next` only through `getSafeNextPath()` to prevent open redirects.
 - Build invite URLs from `window.location.origin`; never hard-code localhost or
@@ -726,12 +784,12 @@ secrets are environment-only. Set `CACHE_URL=redis://localhost:6380/1` to use
 the Compose Redis service from a locally running Django process. The dashboard
 TTL is configurable with `DASHBOARD_CACHE_TTL_SECONDS` and defaults to 60.
 
-Docker Compose provides PostgreSQL, Redis, the backend, and a separate Celery
-worker. Redis is published on host port 6380 to avoid colliding with a system
+Docker Compose provides PostgreSQL, Redis, the backend, a Celery worker, and a
+single Celery Beat scheduler. Redis is published on host port 6380 to avoid colliding with a system
 Redis on 6379:
 
 ```bash
-docker compose up -d --build db redis backend worker
+docker compose up -d --build db redis backend worker beat
 docker compose exec redis redis-cli ping
 docker compose exec worker celery -A config inspect ping
 ```
@@ -872,8 +930,9 @@ High-priority blockers:
 - The Celery worker, persistent NotificationEvent outbox, per-store destination
   email, post-commit task enqueueing, bounded retry orchestration, and
   plain-text Django email service exist. A bounded management command manually
-  recovers pending/failed events after an outage. Production SMTP credentials,
-  automatic scheduled replay, and Celery Beat are not implemented yet. No
+  recovers pending/failed events after an outage. Celery Beat now dispatches
+  due post-purchase SMS events from PostgreSQL. Production SMTP and SMS.ir
+  credentials remain external configuration. No
   result backend is configured because delivery state lives in the outbox
   record instead of storing every task result.
 - The public demo account is shared and writable, so concurrent visitors may
@@ -937,6 +996,10 @@ Important completed phases, based on Git history and current code:
   replay requiring an explicit operator choice
 - Required customer attribution for wanted demand and a tenant-scoped customer
   request history API
+- Per-store delayed post-purchase SMS settings, PostgreSQL-backed scheduling,
+  Celery Beat dispatch, SMS.ir delivery, and tenant-scoped delivery history
+- Manual SMS campaigns with audience filters, customer/store personalization,
+  bounded recipients, and per-recipient delivery audit
 
 Older plans may describe invitations, tenant fixes, reports, or frontend pages
 as future work even though they are now implemented. Prefer this document,

@@ -64,6 +64,10 @@ services:
       EMAIL_USE_TLS: ${EMAIL_USE_TLS:-true}
       EMAIL_TIMEOUT: ${EMAIL_TIMEOUT:-10}
       DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-notifications@example.com}
+      CUSTOMER_SMS_BACKEND: ${CUSTOMER_SMS_BACKEND:-disabled}
+      SMS_IR_API_KEY: ${SMS_IR_API_KEY:-}
+      SMS_IR_LINE_NUMBER: ${SMS_IR_LINE_NUMBER:-}
+      SMS_REQUEST_TIMEOUT: ${SMS_REQUEST_TIMEOUT:-10}
     command:
       [
         "celery",
@@ -72,6 +76,31 @@ services:
         "worker",
         "--loglevel=INFO",
         "--concurrency=2",
+      ]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - .:/app
+
+  beat:
+    build: .
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.development
+      SECRET_KEY: local-compose-only-secret
+      DATABASE_URL: postgresql://inventory:inventory@db:5432/inventory_saas
+      CELERY_BROKER_URL: redis://redis:6379/0
+      RUN_MIGRATIONS: "false"
+    command:
+      [
+        "celery",
+        "-A",
+        "config",
+        "beat",
+        "--loglevel=INFO",
+        "--schedule=/tmp/celerybeat-schedule",
       ]
     depends_on:
       db:

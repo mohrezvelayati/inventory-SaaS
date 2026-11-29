@@ -174,6 +174,14 @@ PASSWORD_RESET_MAX_ATTEMPTS = int(os.getenv("PASSWORD_RESET_MAX_ATTEMPTS", "5"))
 SMS_BACKEND = os.getenv("SMS_BACKEND", "disabled")
 KAVENEGAR_API_KEY = os.getenv("KAVENEGAR_API_KEY", "")
 KAVENEGAR_TEMPLATE = os.getenv("KAVENEGAR_TEMPLATE", "inventory-password-reset")
+CUSTOMER_SMS_BACKEND = os.getenv("CUSTOMER_SMS_BACKEND", "disabled")
+SMS_IR_API_KEY = os.getenv("SMS_IR_API_KEY", "")
+SMS_IR_LINE_NUMBER = os.getenv("SMS_IR_LINE_NUMBER", "")
+SMS_REQUEST_TIMEOUT = int(os.getenv("SMS_REQUEST_TIMEOUT", "10"))
+SMS_DISPATCH_BATCH_SIZE = int(os.getenv("SMS_DISPATCH_BATCH_SIZE", "100"))
+SMS_CAMPAIGN_MAX_RECIPIENTS = int(
+    os.getenv("SMS_CAMPAIGN_MAX_RECIPIENTS", "500")
+)
 
 SENTRY_DSN = os.getenv("SENTRY_DSN", "")
 APP_ENVIRONMENT = os.getenv("APP_ENVIRONMENT", "development")
@@ -217,6 +225,16 @@ CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_BEAT_SCHEDULE = {
+    "dispatch-due-sale-followup-sms": {
+        "task": "notifications.dispatch_due_sms_events",
+        "schedule": 60.0,
+    },
+    "dispatch-pending-sms-campaign-recipients": {
+        "task": "notifications.dispatch_sms_campaign_recipients",
+        "schedule": 60.0,
+    },
+}
 
 
 EMAIL_BACKEND = os.getenv(
