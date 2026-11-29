@@ -195,8 +195,8 @@ class StoreSmsSettingsSerializer(serializers.ModelSerializer):
     def validate_sale_followup_message_template(self, value):
         try:
             return validate_sms_template(value)
-        except ValueError as error:
-            raise serializers.ValidationError(str(error)) from error
+        except ValueError:
+            raise serializers.ValidationError("Invalid SMS template.")
 
     @extend_schema_field(
         serializers.ListField(child=serializers.CharField())
