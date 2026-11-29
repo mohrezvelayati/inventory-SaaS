@@ -10,16 +10,16 @@ The backend is a Django REST API. The mobile-first Persian/RTL React client is
 maintained separately in
 [`mohrezvelayati/inventory-saas-frontend`](https://github.com/mohrezvelayati/inventory-saas-frontend).
 
-> Current maturity: live portfolio MVP running on Render with demo data only.
+> Current maturity: live portfolio MVP running on Liara with demo data only.
 > Upgrade PostgreSQL and complete the restore drill before storing real customer
 > data.
 
 ## Live Demo
 
-- Frontend: <https://inventory-saas-frontend-evln.onrender.com>
-- Backend API: <https://inventory-saas-api-k6wp.onrender.com>
-- Swagger UI: <https://inventory-saas-api-k6wp.onrender.com/api/v1/docs/>
-- Readiness: <https://inventory-saas-api-k6wp.onrender.com/api/v1/health/ready/>
+- [Frontend demo](https://dastaket-app.liara.run/)
+- [Swagger UI](https://dastaket-api.liara.run/api/v1/docs/)
+- [OpenAPI schema](https://dastaket-api.liara.run/api/v1/schema/)
+- [API readiness check](https://dastaket-api.liara.run/api/v1/health/ready/)
 
 Use **ورود به نسخهٔ نمایشی** on the login page to enter the shared, writable
 portfolio store without registering or entering credentials. The synthetic
@@ -34,15 +34,15 @@ in this environment.
 - Manager, seller, and admin roles with capability permissions
 - Secure phone-bound employee invitations
 - Store, profile, member, role, and capability management
-- Catalog APIs for categories, products, size variants, individual pricing,
-  bulk sale-price updates, search, filtering, and ordering
+- Catalog APIs for categories, optional product images, optional-size variants,
+  individual pricing, bulk sale-price updates, search, filtering, and ordering
 - Cached stock balances backed by an inventory movement audit trail
-- Atomic batch purchase entry across existing and new product sizes
+- Atomic batch purchase entry across sized and sizeless products
 - Draft sales, editable line items, atomic checkout, and cancellation
 - Asynchronous sale-completion email notifications backed by a persistent
   outbox and bounded Celery retries
 - Tenant-scoped customer management and search/filter by gender and age
-- Wanted-product demand aggregation and request auditing
+- Wanted-product demand aggregation with customer and optional image auditing
 - Dashboard metrics and financial/inventory reports
 - Pagination and OpenAPI/Swagger documentation
 - PostgreSQL-backed integration, tenant, permission, concurrency, schema, and
@@ -72,7 +72,7 @@ Register owner
 - SimpleJWT
 - drf-spectacular / OpenAPI / Swagger UI
 - Docker / Docker Compose
-- GitHub Actions and Render, with optional Sentry integration
+- GitHub Actions and Liara, with optional Sentry integration
 - Redis-backed dashboard caching
 - Celery 5.6 with Redis as the message broker
 
@@ -124,8 +124,11 @@ API View -> Serializer validation -> Service -> Model / PostgreSQL
 - Purchase quantities are positive.
 - Adjustments are non-zero and may be positive or negative.
 - Sale movements are negative and can only be created by checkout.
-- Batch purchase entry creates missing sizes when prices are supplied and
-  records every size quantity through the normal movement audit trail.
+- Batch purchase entry creates missing variants when prices are supplied and
+  records every quantity through the normal movement audit trail.
+- A product may use sized variants or one sizeless variant, never both.
+- Sizeless purchase items send `without_size: true`; their persisted and
+  returned `size` is `null` rather than an empty or invented size label.
 - A batch is atomic: if any item is invalid, no size, stock, or movement from
   that request is persisted.
 - The resulting stock may never become negative.
@@ -137,6 +140,9 @@ API View -> Serializer validation -> Service -> Model / PostgreSQL
 - Discounts cannot be negative or exceed the line subtotal.
 - Checkout locks the Sale and Variants, aggregates duplicate Variant demand,
   validates stock, creates movements, and completes the Sale atomically.
+- Drafts have no public sale number. Successful checkout assigns a sequential
+  `sale_number` within that store; the global `id` remains an internal API and
+  URL identifier.
 - Cancelling a completed Sale keeps the record and restores stock with positive
   adjustment movements.
 
@@ -205,6 +211,28 @@ Admin:      http://127.0.0.1:8000/admin/
 Use the generated OpenAPI schema and Swagger UI as the authoritative public API
 reference.
 
+Wanted demand is aggregated by product name and size, while each registration
+keeps its own customer audit row. Creating a wanted request requires a customer
+from the current store. `manage_wanted` can read the tenant-scoped customer
+list for this picker, but customer mutations still require
+`manage_customers`. Customer contact history is available from:
+
+```text
+GET /api/v1/wanted/{wanted_id}/requests/
+```
+
+Each wanted registration may include one optional `image` sent as
+`multipart/form-data`. The image belongs to that customer request rather than
+the aggregated wanted product. Request history returns `image: URL | null` for
+each row, so multiple customers can keep different reference images.
+Wanted list, detail, and create responses also include the read-only
+`cover_image`. It uses the newest non-empty customer-request image, falls back
+to the linked product image, and otherwise returns `null`.
+
+Product create and update requests accept one optional `image`. Send a file as
+`multipart/form-data`; send `image: null` in a PATCH request to clear it. The
+default upload limit is 5 MB. Existing products remain valid with `image: null`.
+
 ## Local Backend Setup
 
 Prerequisites:
@@ -262,6 +290,13 @@ Use `--limit=N` to control the batch size.
 Configuration is environment-based. Copy `.env.example` to `.env` for local
 overrides and never commit real secrets.
 
+Local product and wanted-request uploads use `MEDIA_ROOT`, and Docker Compose
+keeps them in the `media_data` volume. Django serves `/media/` only in
+development. Production must either mount a durable media path and serve it
+through the reverse proxy,
+or configure an external object-storage backend. A PostgreSQL backup contains
+only image paths, not the image files themselves.
+
 ## Verification
 
 ```bash
@@ -272,9 +307,9 @@ overrides and never commit real secrets.
   --file /tmp/inventory-openapi.yaml --validate
 ```
 
-Verified on 2026-09-23 with Python 3.12 and Django 5.2:
+Verified on 2026-11-23 with Python 3.12 and Django 5.2:
 
-- 159 Django tests passed against PostgreSQL
+- 194 Django tests passed against PostgreSQL
 - No pending model/migration changes
 - Django system check passed
 - OpenAPI validation reported zero errors
@@ -290,25 +325,29 @@ deduplication, retry behavior, and bounded manual recovery.
 
 ## Deployment and Operations
 
-- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md): Render deployment
+- [`liara_pre_start.sh`](liara_pre_start.sh): migrations, static files, and demo
+  setup before startup
+- [`supervisor.conf`](supervisor.conf): web and Celery worker process
+  configuration
 - [`docs/OPERATIONS.md`](docs/OPERATIONS.md): monitoring, backup, restore,
   rollback, secret rotation, and incident response
-- [`docs/DEMO_CHECKLIST.md`](docs/DEMO_CHECKLIST.md): repeatable manual portfolio demo
+- [`docs/DEMO_CHECKLIST.md`](docs/DEMO_CHECKLIST.md): repeatable manual
+  portfolio demo
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md): legacy Render deployment reference
 
-The backend and PostgreSQL are configured by [`render.yaml`](render.yaml).
-Production deploys wait for GitHub Actions checks. The Vite frontend is a Render
-Static Site deployed from its separate repository and uses `VITE_API_BASE_URL`
-to reach this API.
+The live backend and Celery worker run on Liara. The Vite frontend is deployed
+from its separate repository and uses `VITE_API_BASE_URL` to reach this API.
+[`render.yaml`](render.yaml) remains available as an alternative Render
+blueprint rather than the configuration for the current live demo.
 
-Known non-blocking gaps include no dedicated Wanted customer-request history
-endpoint, manual invitation delivery, and inconsistent legacy formatting/error
-language.
+Known non-blocking gaps include manual invitation delivery and inconsistent
+legacy formatting/error language.
 
 ## Production Guardrail
 
-Free Render PostgreSQL expires after 30 days and has no managed backups. Use it
-only for the first deployment exercise. Upgrade the database, enable Sentry and
-uptime monitoring, configure the SMS provider, and complete a restore drill
+The public deployment is a portfolio environment with synthetic demo data, not
+a production data environment. Provision backed-up PostgreSQL, enable Sentry
+and uptime monitoring, configure the SMS provider, and complete a restore drill
 before storing real customer data.
 
 ## License

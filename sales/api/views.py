@@ -194,6 +194,7 @@ class SaleDetailView(generics.RetrieveDestroyAPIView):
         return (
             Sale.objects
             .filter(store=membership.store)
+            .select_related('customer')
             .prefetch_related('items__variant__product')
         )
 
@@ -225,7 +226,7 @@ class SaleListView(generics.ListAPIView):
                 Q(customer__phone_number__icontains=search)
             )
             if search.isdigit():
-                query |= Q(id=int(search))
+                query |= Q(sale_number=int(search))
             sales = sales.filter(query)
 
         if status_filter:
@@ -260,6 +261,7 @@ class SaleListView(generics.ListAPIView):
 
         return (
             sales
+            .select_related("customer")
             .prefetch_related("items__variant__product")
             .order_by("-created_at", "-id")
         )
