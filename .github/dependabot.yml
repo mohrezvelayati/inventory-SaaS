@@ -12,3 +12,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Python minor upgrades are runtime migrations, not routine dependency
+      # updates. Keep automated Docker updates on the supported 3.12 line;
+      # evaluate a newer Python version together with binary dependencies.
+      - dependency-name: python
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor

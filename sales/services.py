@@ -9,7 +9,9 @@ from inventory.services import create_inventory_movement
 from catalog.models import ProductVariant
 from dashboard.cache import schedule_dashboard_cache_invalidation
 from notifications.services import (
+    cancel_sale_followup_sms_event,
     create_sale_completed_event,
+    create_sale_followup_sms_event,
     enqueue_notification_event_after_commit,
 )
 
@@ -304,6 +306,8 @@ def complete_sale(*, sale, user):
             event=event,
         )
 
+    create_sale_followup_sms_event(sale=sale)
+
     schedule_dashboard_cache_invalidation(sale.store_id)
 
     return sale
@@ -328,6 +332,8 @@ def cancel_sale(*, sale, user):
         )
     sale.status = Sale.StatusChoices.CANCELLED
     sale.save(update_fields=['status'])
+
+    cancel_sale_followup_sms_event(sale=sale)
 
     schedule_dashboard_cache_invalidation(sale.store_id)
 

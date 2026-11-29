@@ -68,6 +68,9 @@ urlpatterns = [
 
     # Dashboard app endpoints
     path('api/v1/dashboard/', include('dashboard.api.urls')),
+
+    # Notification settings and delivery history
+    path('api/v1/notifications/', include('notifications.api.urls')),
 ]
 
 if settings.DEBUG:

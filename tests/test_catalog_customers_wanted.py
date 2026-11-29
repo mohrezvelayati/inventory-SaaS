@@ -629,6 +629,7 @@ class CustomerApiTests(TestCase):
                 'phone_number': '09111111111',
                 'gender': 'male',
                 'age': 30,
+                'sms_consent': False,
             },
             format='json',
         )
@@ -636,16 +637,23 @@ class CustomerApiTests(TestCase):
         customer_id = create_response.data['id']
         self.assertEqual(create_response.data['gender'], 'male')
         self.assertEqual(create_response.data['age'], 30)
+        self.assertTrue(create_response.data['sms_consent'])
 
         update_response = self.client.patch(
             f'/api/v1/customers/{customer_id}/',
-            {'full_name': 'Updated Customer', 'gender': 'female', 'age': 31},
+            {
+                'full_name': 'Updated Customer',
+                'gender': 'female',
+                'age': 31,
+                'sms_consent': False,
+            },
             format='json',
         )
         self.assertEqual(update_response.status_code, status.HTTP_200_OK)
         self.assertEqual(update_response.data['full_name'], 'Updated Customer')
         self.assertEqual(update_response.data['gender'], 'female')
         self.assertEqual(update_response.data['age'], 31)
+        self.assertTrue(update_response.data['sms_consent'])
 
         delete_response = self.client.delete(
             f'/api/v1/customers/{customer_id}/'

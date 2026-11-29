@@ -1,6 +1,11 @@
 # Inventory SaaS
 # Technical Handover & Refactoring Plan
 
+> **Historical audit — not the current project status.** This document records
+> the original pre-production review. Many findings have since been resolved.
+> Read [`AI_PROJECT_HANDOFF.md`](AI_PROJECT_HANDOFF.md) and current tests first.
+> Use the code and passing tests as the behavioral source of truth.
+
 Version: MVP Pre-Production Review
 
 

@@ -41,6 +41,9 @@ in this environment.
 - Draft sales, editable line items, atomic checkout, and cancellation
 - Asynchronous sale-completion email notifications backed by a persistent
   outbox and bounded Celery retries
+- Per-store delayed post-purchase SMS settings plus manual campaigns with
+  customer filtering, personalization, audit history, and SMS.ir delivery
+  through Celery
 - Tenant-scoped customer management and search/filter by gender and age
 - Wanted-product demand aggregation with customer and optional image auditing
 - Dashboard metrics and financial/inventory reports
@@ -197,6 +200,7 @@ Main route groups:
 /api/v1/customers/
 /api/v1/wanted/
 /api/v1/dashboard/
+/api/v1/notifications/
 /api/v1/health/
 ```
 
@@ -210,6 +214,33 @@ Admin:      http://127.0.0.1:8000/admin/
 
 Use the generated OpenAPI schema and Swagger UI as the authoritative public API
 reference.
+
+Managers configure the store's post-purchase SMS workflow through:
+
+```text
+GET/PATCH /api/v1/notifications/sms-settings/
+GET       /api/v1/notifications/sms-events/
+GET       /api/v1/notifications/sms-audience/
+GET/POST  /api/v1/notifications/sms-campaigns/
+GET       /api/v1/notifications/sms-campaigns/{campaign_id}/recipients/
+```
+
+The setting supports a 5-minute to 30-day delay and a text template containing
+only the documented variables returned by the settings endpoint. Sales without
+a customer complete normally without scheduling SMS. Settings default to
+disabled and only the store manager can enable or change them. Customer API
+responses retain a read-only `sms_consent: true` compatibility value; it is not
+a stored or editable preference in this MVP.
+
+Managers can also build one-time campaigns for explicitly selected customers
+or every customer matching name/phone search, gender, age, and completed-
+purchase date filters. Campaign templates support only
+`{customer_name}` and `{store_name}`. The backend creates one personalized,
+auditable recipient snapshot per customer and Celery delivers those rows in
+the background. Deleting a customer before delivery cancels that recipient.
+The default safety limit is 500 recipients per campaign
+(`SMS_CAMPAIGN_MAX_RECIPIENTS`). Scheduled/recurring marketing campaigns and
+provider delivery receipts are intentionally outside this MVP.
 
 Wanted demand is aggregated by product name and size, while each registration
 keeps its own customer audit row. Creating a wanted request requires a customer
@@ -262,13 +293,14 @@ consistent. It refuses to run unless demo mode is explicitly enabled.
 Alternatively, start PostgreSQL, Redis, Django, and the Celery worker together:
 
 ```bash
-docker compose up -d --build db redis backend worker
+docker compose up -d --build db redis backend worker beat
 ```
 
 Redis database `0` is the Celery broker and database `1` stores dashboard
 cache entries. The worker consumes background jobs independently from the web
 process. Completed sales enqueue an email task only after the database
-transaction commits. Celery Beat is not implemented yet.
+transaction commits. Delayed SMS due times remain in PostgreSQL; Celery Beat
+checks once per minute and queues only due events.
 
 Confirm the worker is reachable with:
 
@@ -327,7 +359,7 @@ deduplication, retry behavior, and bounded manual recovery.
 
 - [`liara_pre_start.sh`](liara_pre_start.sh): migrations, static files, and demo
   setup before startup
-- [`supervisor.conf`](supervisor.conf): web and Celery worker process
+- [`supervisor.conf`](supervisor.conf): Celery worker and Beat processes
   configuration
 - [`docs/OPERATIONS.md`](docs/OPERATIONS.md): monitoring, backup, restore,
   rollback, secret rotation, and incident response
@@ -342,6 +374,12 @@ blueprint rather than the configuration for the current live demo.
 
 Known non-blocking gaps include manual invitation delivery and inconsistent
 legacy formatting/error language.
+
+Post-purchase SMS uses the platform's SMS.ir account rather than storing a
+provider credential per store. Production requires `CUSTOMER_SMS_BACKEND=sms_ir`,
+`SMS_IR_API_KEY`, and `SMS_IR_LINE_NUMBER`. The API key is an environment secret
+and must never be committed or returned to the frontend. Provider acceptance is
+stored as `sent`; handset delivery receipts are not tracked in the MVP.
 
 ## Production Guardrail
 

@@ -1,4 +1,6 @@
 from django.core.management.base import BaseCommand, CommandError
+from django.db.models import Q
+from django.utils import timezone
 
 from notifications.models import NotificationEvent
 from notifications.tasks import deliver_notification_event_task
@@ -33,6 +35,10 @@ class Command(BaseCommand):
         event_ids = list(
             NotificationEvent.objects
             .filter(status__in=statuses)
+            .filter(
+                Q(scheduled_for__isnull=True)
+                | Q(scheduled_for__lte=timezone.now())
+            )
             .order_by("created_at", "id")
             .values_list("id", flat=True)[:limit]
         )
