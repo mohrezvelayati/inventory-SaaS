@@ -96,7 +96,9 @@ class SmsCampaignCreateSerializer(serializers.Serializer):
                 allowed_variables=CAMPAIGN_SMS_TEMPLATE_VARIABLES,
             )
         except ValueError as error:
-            raise serializers.ValidationError(str(error)) from error
+            raise serializers.ValidationError(
+                "Invalid message template."
+            ) from error
 
     def validate(self, attrs):
         selection_mode = attrs["selection_mode"]
