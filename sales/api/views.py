@@ -13,6 +13,7 @@ from drf_spectacular.utils import extend_schema
 
 from sales.api.serializers import (
     SaleCreateSerializer,
+    SaleCompleteSerializer,
     SaleItemCreateSerializer,
     SaleItemUpdateSerializer,
     SaleSerializer,
@@ -135,7 +136,7 @@ class SaleItemDetailView(generics.RetrieveUpdateDestroyAPIView):
     tags=["sales"],
     description="تکمیل یک فاکتور (تغییر وضعیت به completed)",
     methods=["POST"],
-    request=None,
+    request=SaleCompleteSerializer,
     responses={
         200: {
             "type": "object",
@@ -149,7 +150,6 @@ class SaleCompleteView(APIView):
 
 
     def post(self, request, sale_id):
-
         try:
             membership = get_current_membership(request.user)
         except MembershipResolutionError:
@@ -161,7 +161,17 @@ class SaleCompleteView(APIView):
             store=membership.store,
         )
 
-        complete_sale(sale=sale, user=request.user)
+        serializer = SaleCompleteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        complete_sale(
+            sale=sale,
+            user=request.user,
+            payments=serializer.validated_data.get('payments'),
+            digipay_markup_percent=serializer.validated_data[
+                'digipay_markup_percent'
+            ],
+        )
 
         return Response(
             {"message": "Sale completed successfully"},
@@ -195,7 +205,10 @@ class SaleDetailView(generics.RetrieveDestroyAPIView):
             Sale.objects
             .filter(store=membership.store)
             .select_related('customer')
-            .prefetch_related('items__variant__product')
+            .prefetch_related(
+                'items__variant__product',
+                'payments',
+            )
         )
 
     def perform_destroy(self, instance):
@@ -262,7 +275,10 @@ class SaleListView(generics.ListAPIView):
         return (
             sales
             .select_related("customer")
-            .prefetch_related("items__variant__product")
+            .prefetch_related(
+                "items__variant__product",
+                "payments",
+            )
             .order_by("-created_at", "-id")
         )
 

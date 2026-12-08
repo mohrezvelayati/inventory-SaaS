@@ -1,7 +1,9 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from catalog.models import ProductVariant
-from sales.models import Sale, SaleItem
+from sales.models import Sale, SaleItem, SalePayment
 from customers.models import Customer
 from stores.services import get_current_membership, MembershipResolutionError
 
@@ -29,6 +31,53 @@ class SaleItemSerializer(serializers.ModelSerializer):
         ]
 
 
+class SalePaymentSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = SalePayment
+        fields = [
+            "id",
+            "method",
+            "amount",
+        ]
+
+
+class SalePaymentInputSerializer(serializers.Serializer):
+    method = serializers.ChoiceField(
+        choices=SalePayment.MethodChoices.choices,
+    )
+    amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=0,
+        min_value=Decimal("1"),
+    )
+
+
+class SaleCompleteSerializer(serializers.Serializer):
+    payments = SalePaymentInputSerializer(
+        many=True,
+        required=False,
+    )
+    digipay_markup_percent = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+        required=False,
+        default=Decimal("0"),
+    )
+
+    def validate_payments(self, payments):
+        methods = [payment["method"] for payment in payments]
+
+        if len(methods) != len(set(methods)):
+            raise serializers.ValidationError(
+                "Each payment method can appear only once."
+            )
+
+        return payments
+
+
 
 class SaleSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(
@@ -39,6 +88,15 @@ class SaleSerializer(serializers.ModelSerializer):
     items = SaleItemSerializer(
         many = True,
         read_only = True,
+    )
+    items_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=0,
+        read_only=True,
+    )
+    payments = SalePaymentSerializer(
+        many=True,
+        read_only=True,
     )
 
     class Meta:
@@ -52,7 +110,11 @@ class SaleSerializer(serializers.ModelSerializer):
             "channel",
             "payment_method",
             "status",
+            "items_amount",
+            "digipay_markup_percent",
+            "digipay_markup_amount",
             "total_amount",
+            "payments",
             "items",
             "created_at",
             "completed_at",
@@ -74,7 +136,23 @@ class SaleCreateSerializer(serializers.Serializer):
     channel = serializers.ChoiceField(choices=Sale.ChannelChoices.choices)
     payment_method = serializers.ChoiceField(choices=Sale.PaymentChoices.choices)
     status = serializers.ChoiceField(choices=Sale.StatusChoices.choices, read_only=True)
+    items_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=0,
+        read_only=True,
+    )
+    digipay_markup_percent = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        read_only=True,
+    )
+    digipay_markup_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=0,
+        read_only=True,
+    )
     total_amount = serializers.DecimalField(max_digits=12, decimal_places=0, read_only=True)
+    payments = SalePaymentSerializer(many=True, read_only=True)
     items = SaleItemSerializer(many=True, read_only=True)
     created_at = serializers.DateTimeField(read_only=True)
     completed_at = serializers.DateTimeField(read_only=True)

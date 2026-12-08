@@ -1,6 +1,6 @@
 # Inventory SaaS — AI Project Handoff
 
-Last verified: 2026-11-23
+Last verified: 2026-12-08
 Backend repository: `mohrezvelayati/inventory-SaaS`
 Frontend repository: `mohrezvelayati/inventory-saas-frontend`
 
@@ -189,7 +189,9 @@ Store
   ├── Category
   ├── Product ── ProductVariant ── InventoryMovement
   ├── Customer
-  ├── Sale ── SaleItem
+  ├── Sale
+  │      ├── SaleItem
+  │      ├── SalePayment
   │      └── NotificationEvent
   └── WantedProduct ── WantedCustomerRequest
 ```
@@ -210,6 +212,8 @@ Important constraints:
 - A store can have only one pending invitation for the same phone at a time.
 - Invitation role has a database check limiting it to `seller` or `admin`.
 - A Sale has at most one NotificationEvent for each event type.
+- A Sale has at most one SalePayment for each payment method. Every payment
+  amount is positive; checkout validates the cross-row sum in the service.
 - Store `notification_email` is optional. An empty value disables outbound sale
   email events for that store.
 - Store SMS settings are one-to-one, disabled by default, and allow a 5-minute
@@ -464,6 +468,29 @@ drafts and are set atomically when checkout succeeds. Sale numbers start at 1
 independently inside each store and are protected by a database uniqueness
 constraint on `(store, sale_number)`.
 
+Sale responses also expose `items_amount`, `digipay_markup_percent`,
+`digipay_markup_amount`, and read-only `payments`. `payment_method` remains as
+a backward-compatible summary (`cash`, `card`, `online`, `digipay`, or
+`mixed`), while `SalePayment` rows are the payment audit source of truth.
+
+The completion endpoint accepts an optional body such as:
+
+```json
+{
+  "digipay_markup_percent": "5.00",
+  "payments": [
+    {"method": "digipay", "amount": "10000000"},
+    {"method": "cash", "amount": "2600000"}
+  ]
+}
+```
+
+The backend recalculates the discounted item total, applies the percentage to
+that entire total with whole-toman half-up rounding, and requires payment rows
+to sum exactly to the resulting `total_amount`. Digipay requires a customer.
+The catalog price and historical SaleItem price snapshots are never changed.
+Omitting the body preserves the previous single-payment checkout behavior.
+
 Completing a sale also persists a `sale_completed` NotificationEvent in the
 same database transaction when the store has configured a notification email.
 The recipient and sale summary are captured in the JSON payload. This is an
@@ -631,6 +658,15 @@ still authoritative.
 - Quantity must be positive.
 - Discount is non-negative and cannot exceed line subtotal.
 - Total is recalculated after item create/update/delete.
+- Split payment methods are stored as immutable SalePayment audit rows during
+  checkout. A method can appear once and all amounts must be positive whole
+  toman values.
+- A positive Digipay markup requires both a Digipay payment and a selected
+  customer. The percentage and calculated amount are snapshotted on the Sale;
+  completed-sale pricing never depends on later configuration changes.
+- `items_amount` is the discounted item total, Digipay markup is rounded to a
+  whole toman, and `total_amount` is their sum. Payment rows must equal that
+  final total exactly.
 - Checkout locks the sale and variants in deterministic ID order, aggregates
   duplicate variant requirements, validates stock, writes negative movements,
   and marks the sale completed atomically.
@@ -656,7 +692,9 @@ still authoritative.
   Temporary SMTP/network errors are retried up to three times with bounded
   exponential delays of 10, 20, and 40 seconds.
 - Cancellation is allowed only from completed state, restores stock through
-  positive adjustments, and marks the sale cancelled.
+  positive adjustments, and marks the sale cancelled. Payment and Digipay
+  markup snapshots are retained; automatic provider refunds are outside this
+  MVP.
 - If the store has enabled sale follow-up SMS and the sale has a customer,
   checkout also creates one `sale_followup_sms` event in the same transaction.
   Its due time and rendered message/recipient snapshot are stored in
@@ -857,13 +895,12 @@ npm run lint
 npm run build
 ```
 
-At last backend verification on 2026-11-23:
+At last backend verification on 2026-12-08:
 
-- Django: 194/194 tests passed
+- Django: 230/230 tests passed
 - Migration drift check: no changes detected
-- `stores.0007_store_invitation_and_default_permissions` applied locally
-- OpenAPI validation: zero errors and three non-blocking enum-name collision
-  warnings for repeated `role`/`status` choice field names
+- OpenAPI validation: zero errors and one non-blocking enum-name collision
+  warning for repeated `status` choice field names
 
 Most recent recorded frontend verification:
 
@@ -1000,6 +1037,8 @@ Important completed phases, based on Git history and current code:
   Celery Beat dispatch, SMS.ir delivery, and tenant-scoped delivery history
 - Manual SMS campaigns with audience filters, customer/store personalization,
   bounded recipients, and per-recipient delivery audit
+- Backward-compatible split sale payments with Digipay markup snapshots and
+  atomic checkout validation
 
 Older plans may describe invitations, tenant fixes, reports, or frontend pages
 as future work even though they are now implemented. Prefer this document,

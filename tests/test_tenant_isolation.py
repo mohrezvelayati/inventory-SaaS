@@ -84,6 +84,19 @@ class TenantIsolationTests(TestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_other_store_sale_is_hidden_before_payment_validation(self):
+        response = self.client.post(
+            f'/api/v1/sales/{self.sale_b.id}/complete/',
+            {
+                'payments': [
+                    {'method': 'invalid', 'amount': '-1'},
+                ],
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
     def test_cannot_cancel_other_store_sale(self):
         response = self.client.post(
             f'/api/v1/sales/{self.sale_b.id}/cancel/',

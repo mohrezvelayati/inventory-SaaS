@@ -38,7 +38,8 @@ in this environment.
   individual pricing, bulk sale-price updates, search, filtering, and ordering
 - Cached stock balances backed by an inventory movement audit trail
 - Atomic batch purchase entry across sized and sizeless products
-- Draft sales, editable line items, atomic checkout, and cancellation
+- Draft sales, editable line items, atomic checkout, split payments, Digipay
+  markup snapshots, and cancellation
 - Asynchronous sale-completion email notifications backed by a persistent
   outbox and bounded Celery retries
 - Per-store delayed post-purchase SMS settings plus manual campaigns with
@@ -143,6 +144,11 @@ API View -> Serializer validation -> Service -> Model / PostgreSQL
 - Discounts cannot be negative or exceed the line subtotal.
 - Checkout locks the Sale and Variants, aggregates duplicate Variant demand,
   validates stock, creates movements, and completes the Sale atomically.
+- Checkout accepts an optional payment breakdown. Payment rows must be unique
+  by method and their sum must equal the final invoice total.
+- Digipay can be combined with cash, POS card, or card transfer. It requires a
+  selected customer, and any Digipay markup is calculated on the discounted
+  item total without changing the catalog or `SaleItem` price snapshots.
 - Drafts have no public sale number. Successful checkout assigns a sequential
   `sale_number` within that store; the global `id` remains an internal API and
   URL identifier.
@@ -214,6 +220,25 @@ Admin:      http://127.0.0.1:8000/admin/
 
 Use the generated OpenAPI schema and Swagger UI as the authoritative public API
 reference.
+
+Sale checkout remains backward-compatible with the previous empty request. A
+new split Digipay checkout sends the payment breakdown and markup percentage:
+
+```json
+{
+  "digipay_markup_percent": "5.00",
+  "payments": [
+    {"method": "digipay", "amount": "10000000"},
+    {"method": "cash", "amount": "2600000"}
+  ]
+}
+```
+
+`POST /api/v1/sales/{sale_id}/complete/` recalculates the item total on the
+backend, rounds the markup to one toman, and rejects checkout unless payment
+amounts exactly equal the final total. Sale responses expose `items_amount`,
+`digipay_markup_percent`, `digipay_markup_amount`, and read-only `payments`.
+Completed and cancelled sales retain these payment snapshots for audit.
 
 Managers configure the store's post-purchase SMS workflow through:
 
@@ -339,9 +364,9 @@ only image paths, not the image files themselves.
   --file /tmp/inventory-openapi.yaml --validate
 ```
 
-Verified on 2026-11-23 with Python 3.12 and Django 5.2:
+Verified on 2026-12-08 with Python 3.12 and Django 5.2:
 
-- 194 Django tests passed against PostgreSQL
+- 230 Django tests passed against PostgreSQL
 - No pending model/migration changes
 - Django system check passed
 - OpenAPI validation reported zero errors

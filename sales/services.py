@@ -1,9 +1,11 @@
+from decimal import Decimal, ROUND_HALF_UP
+
 from django.db import transaction
 from django.db.models import Max, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from sales.models import Sale, SaleItem
+from sales.models import Sale, SaleItem, SalePayment
 from stores.models import Store
 from inventory.services import create_inventory_movement
 from catalog.models import ProductVariant
@@ -218,9 +220,111 @@ def validate_sale_stock(*, required_quantities, locked_variants):
 
 
 
+def prepare_sale_payments(*, sale, items_amount, payments, markup_percent):
+    markup_percent = Decimal(markup_percent)
+
+    if markup_percent < 0 or markup_percent > 100:
+        raise ValidationError({
+            'digipay_markup_percent': 'The percentage must be between 0 and 100.'
+        })
+
+    if payments is None:
+        if sale.payment_method == Sale.PaymentChoices.MIXED:
+            raise ValidationError({
+                'payments': 'Payment details are required for a mixed payment.'
+            })
+
+        payment_methods = [sale.payment_method]
+        normalized_payments = None
+    else:
+        normalized_payments = []
+        payment_methods = []
+
+        for payment in payments:
+            method = payment['method']
+            amount = Decimal(payment['amount'])
+
+            if method not in SalePayment.MethodChoices.values:
+                raise ValidationError({
+                    'payments': f'Unsupported payment method: {method}.'
+                })
+
+            if method in payment_methods:
+                raise ValidationError({
+                    'payments': 'Each payment method can appear only once.'
+                })
+
+            if amount <= 0 or amount != amount.quantize(Decimal('1')):
+                raise ValidationError({
+                    'payments': 'Payment amounts must be positive whole toman amounts.'
+                })
+
+            payment_methods.append(method)
+            normalized_payments.append({
+                'method': method,
+                'amount': amount,
+            })
+
+    has_digipay = SalePayment.MethodChoices.DIGIPAY in payment_methods
+
+    if has_digipay and sale.customer_id is None:
+        raise ValidationError({
+            'customer': 'A customer is required for Digipay payments.'
+        })
+
+    if markup_percent > 0 and not has_digipay:
+        raise ValidationError({
+            'digipay_markup_percent': 'A Digipay payment is required to apply this percentage.'
+        })
+
+    markup_amount = (
+        items_amount * markup_percent / Decimal('100')
+    ).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
+    total_amount = items_amount + markup_amount
+
+    if normalized_payments is None:
+        normalized_payments = []
+        if total_amount > 0:
+            normalized_payments.append({
+                'method': sale.payment_method,
+                'amount': total_amount,
+            })
+
+    payments_total = sum(
+        (payment['amount'] for payment in normalized_payments),
+        Decimal('0'),
+    )
+
+    if payments_total != total_amount:
+        raise ValidationError({
+            'payments': 'The sum of payments must equal the final sale total.'
+        })
+
+    if len(normalized_payments) > 1:
+        payment_method = Sale.PaymentChoices.MIXED
+    elif normalized_payments:
+        payment_method = normalized_payments[0]['method']
+    else:
+        payment_method = sale.payment_method
+
+    return {
+        'payments': normalized_payments,
+        'payment_method': payment_method,
+        'markup_percent': markup_percent,
+        'markup_amount': markup_amount,
+        'total_amount': total_amount,
+    }
+
+
 ### Complete Sale ###
 @transaction.atomic
-def complete_sale(*, sale, user):
+def complete_sale(
+    *,
+    sale,
+    user,
+    payments=None,
+    digipay_markup_percent=Decimal('0'),
+):
     sale = Sale.objects.select_for_update().get(pk=sale.pk) # Fetch and lock the sale to prevent concurrent completion
 
     if sale.status != Sale.StatusChoices.DRAFT :
@@ -234,6 +338,17 @@ def complete_sale(*, sale, user):
         raise ValidationError(
             "نمی‌توان فروش خالی را تکمیل کرد"
         )
+
+    items_amount = (
+        items.aggregate(total=Sum('final_price'))['total']
+        or Decimal('0')
+    )
+    payment_result = prepare_sale_payments(
+        sale=sale,
+        items_amount=items_amount,
+        payments=payments,
+        markup_percent=digipay_markup_percent,
+    )
 
     required_quantities = list(
         items.values('variant_id')
@@ -290,14 +405,31 @@ def complete_sale(*, sale, user):
 
     sale.status = Sale.StatusChoices.COMPLETED
     sale.completed_at = timezone.now()
+    sale.payment_method = payment_result['payment_method']
+    sale.digipay_markup_percent = payment_result['markup_percent']
+    sale.digipay_markup_amount = payment_result['markup_amount']
+    sale.total_amount = payment_result['total_amount']
 
     sale.save(
         update_fields=[
             'status',
             'sale_number',
             'completed_at',
+            'payment_method',
+            'digipay_markup_percent',
+            'digipay_markup_amount',
+            'total_amount',
         ]
     )
+
+    SalePayment.objects.bulk_create([
+        SalePayment(
+            sale=sale,
+            method=payment['method'],
+            amount=payment['amount'],
+        )
+        for payment in payment_result['payments']
+    ])
 
     event = create_sale_completed_event(sale=sale)
 
