@@ -27,7 +27,7 @@ from notifications.tasks import (
     dispatch_due_sms_events_task,
 )
 from sales.services import cancel_sale, complete_sale
-from stores.models import StoreMembership
+from stores.models import Permission, StoreMembership
 from tests.factories import (
     authenticated_client,
     create_customer,
@@ -37,6 +37,7 @@ from tests.factories import (
     create_store,
     create_user,
     create_variant,
+    grant_permission,
 )
 
 
@@ -116,6 +117,52 @@ class SmsSettingsApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_manager_can_enable_and_revoke_sms_access_for_seller(self):
+        seller = create_user()
+        membership = StoreMembership.objects.create(
+            store=self.store,
+            user=seller,
+            role=StoreMembership.RoleChoices.SELLER,
+        )
+        permission = Permission.objects.get(code="manage_sms")
+
+        assignment_response = self.client.post(
+            f"/api/v1/stores/members/{membership.id}/permissions/",
+            {"permission": permission.id},
+            format="json",
+        )
+
+        self.assertEqual(
+            assignment_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        seller_client = authenticated_client(seller)
+        settings_response = seller_client.patch(
+            "/api/v1/notifications/sms-settings/",
+            {"sale_followup_enabled": True},
+            format="json",
+        )
+        history_response = seller_client.get(
+            "/api/v1/notifications/sms-events/"
+        )
+
+        self.assertEqual(settings_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(history_response.status_code, status.HTTP_200_OK)
+
+        revoke_response = self.client.delete(
+            (
+                f"/api/v1/stores/members/{membership.id}/permissions/"
+                f"{assignment_response.data['id']}/"
+            )
+        )
+        denied_response = seller_client.get(
+            "/api/v1/notifications/sms-settings/"
+        )
+
+        self.assertEqual(revoke_response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(denied_response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_settings_are_isolated_per_store(self):
         self.client.patch(
@@ -533,6 +580,43 @@ class SmsCampaignApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_seller_with_manage_sms_can_manage_campaigns(self):
+        seller = create_user()
+        membership = StoreMembership.objects.create(
+            store=self.store,
+            user=seller,
+            role=StoreMembership.RoleChoices.SELLER,
+        )
+        grant_permission(membership, "manage_sms")
+        seller_client = authenticated_client(seller)
+
+        audience_response = seller_client.get(
+            "/api/v1/notifications/sms-audience/"
+        )
+        campaign_response = seller_client.post(
+            "/api/v1/notifications/sms-campaigns/",
+            {
+                "selection_mode": "selected",
+                "customer_ids": [self.ali.id],
+                "message_template": "سلام {customer_name}",
+            },
+            format="json",
+        )
+        list_response = seller_client.get(
+            "/api/v1/notifications/sms-campaigns/"
+        )
+        recipients_response = seller_client.get(
+            (
+                "/api/v1/notifications/sms-campaigns/"
+                f"{campaign_response.data['id']}/recipients/"
+            )
+        )
+
+        self.assertEqual(audience_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(campaign_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(recipients_response.status_code, status.HTTP_200_OK)
 
 
 class SmsCampaignDeliveryTests(TestCase):
