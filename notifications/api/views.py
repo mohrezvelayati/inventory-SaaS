@@ -21,8 +21,8 @@ from notifications.models import (
     SmsCampaignRecipient,
     StoreSmsSettings,
 )
+from notifications.permissions import CanManageSms
 from notifications.services import create_sms_campaign, get_sms_audience_queryset
-from stores.permissions import CanManageMembers
 from stores.services import MembershipResolutionError, get_current_membership
 
 
@@ -53,7 +53,7 @@ def campaign_queryset_with_counts():
 
 class StoreSmsSettingsView(generics.RetrieveUpdateAPIView):
     serializer_class = StoreSmsSettingsSerializer
-    permission_classes = [IsAuthenticated, CanManageMembers]
+    permission_classes = [IsAuthenticated, CanManageSms]
     http_method_names = ["get", "patch", "head", "options"]
 
     def get_object(self):
@@ -72,7 +72,7 @@ class StoreSmsSettingsView(generics.RetrieveUpdateAPIView):
 
 class SmsEventListView(generics.ListAPIView):
     serializer_class = SmsEventSerializer
-    permission_classes = [IsAuthenticated, CanManageMembers]
+    permission_classes = [IsAuthenticated, CanManageSms]
 
     def get_queryset(self):
         try:
@@ -93,7 +93,7 @@ class SmsEventListView(generics.ListAPIView):
 
 class SmsAudienceListView(generics.ListAPIView):
     serializer_class = SmsAudienceCustomerSerializer
-    permission_classes = [IsAuthenticated, CanManageMembers]
+    permission_classes = [IsAuthenticated, CanManageSms]
 
     @extend_schema(parameters=[SmsAudienceFilterSerializer])
     def get(self, request, *args, **kwargs):
@@ -116,7 +116,7 @@ class SmsAudienceListView(generics.ListAPIView):
 
 
 class SmsCampaignListCreateView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated, CanManageMembers]
+    permission_classes = [IsAuthenticated, CanManageSms]
 
     def get_serializer_class(self):
         if self.request.method == "POST":
@@ -165,7 +165,7 @@ class SmsCampaignListCreateView(generics.ListCreateAPIView):
 
 class SmsCampaignRecipientListView(generics.ListAPIView):
     serializer_class = SmsCampaignRecipientSerializer
-    permission_classes = [IsAuthenticated, CanManageMembers]
+    permission_classes = [IsAuthenticated, CanManageSms]
 
     def get_queryset(self):
         try:
