@@ -1,6 +1,6 @@
 # Inventory SaaS — AI Project Handoff
 
-Last verified: 2026-12-13
+Last verified: 2026-12-24
 Backend repository: `mohrezvelayati/inventory-SaaS`
 Frontend repository: `mohrezvelayati/inventory-saas-frontend`
 
@@ -192,6 +192,7 @@ Store
   ├── Sale
   │      ├── SaleItem
   │      ├── SalePayment
+  │      ├── SaleCreditRepayment
   │      └── NotificationEvent
   └── WantedProduct ── WantedCustomerRequest
 ```
@@ -460,10 +461,12 @@ History supports `product_id`, `variant_id`, `created_by_id`,
 | POST | `/sales/{sale_id}/items/` |
 | PATCH/DELETE | `/sales/{sale_id}/items/{item_id}/` |
 | POST | `/sales/{sale_id}/complete/` |
+| GET/POST | `/sales/{sale_id}/credit-repayments/` |
 | POST | `/sales/{sale_id}/cancel/` |
 
 Sale list supports `search` by customer or the store-scoped `sale_number`, plus
-`status`, `channel`, `date_from`, and `date_to`. The global `id` remains the
+`status`, `channel`, `date_from`, `date_to`, `customer_id`, and
+`outstanding=true|false`. The global `id` remains the
 internal identifier used by detail and mutation URLs.
 
 Sale responses include the customer ID plus the read-only `customer_name`, so
@@ -475,7 +478,7 @@ constraint on `(store, sale_number)`.
 
 Sale responses also expose `items_amount`, `digipay_markup_percent`,
 `digipay_markup_amount`, and read-only `payments`. `payment_method` remains as
-a backward-compatible summary (`cash`, `card`, `online`, `digipay`, or
+a backward-compatible summary (`cash`, `card`, `online`, `digipay`, `credit`, or
 `mixed`), while `SalePayment` rows are the payment audit source of truth.
 
 The completion endpoint accepts an optional body such as:
@@ -492,9 +495,20 @@ The completion endpoint accepts an optional body such as:
 
 The backend recalculates the discounted item total, applies the percentage to
 that entire total with whole-toman half-up rounding, and requires payment rows
-to sum exactly to the resulting `total_amount`. Digipay requires a customer.
+plus optional `credit_amount` to equal the resulting `total_amount`.
+Both Digipay and credit require a customer.
 The catalog price and historical SaleItem price snapshots are never changed.
 Omitting the body preserves the previous single-payment checkout behavior.
+
+Credit is not a payment row. At checkout, send a positive `credit_amount`
+and an explicit `payments` array (empty only for fully unpaid checkout).
+List/detail return `credit_amount`, `repaid_amount`, `paid_amount` and
+`outstanding_amount` as decimal strings. The repayment endpoint lists audit
+rows for `view_sales` and accepts new receipts for `create_sale`.
+POST fields: `method` (`cash|card|online`), positive `amount`, and UUID
+`request_id`. The same key and payload return the existing receipt (200);
+a new key creates a receipt (201). The sale row is locked before checking the
+balance, so concurrent receipts cannot overpay a sale.
 
 Completing a sale also persists a `sale_completed` NotificationEvent in the
 same database transaction when the store has configured a notification email.
@@ -671,8 +685,12 @@ still authoritative.
   customer. The percentage and calculated amount are snapshotted on the Sale;
   completed-sale pricing never depends on later configuration changes.
 - `items_amount` is the discounted item total, Digipay markup is rounded to a
-  whole toman, and `total_amount` is their sum. Payment rows must equal that
-  final total exactly.
+  whole toman, and `total_amount` is their sum. Payments plus credit must equal
+  that final total exactly.
+- Credit checkout requires a current-store customer and deducts stock normally.
+  The original debt and checkout payments are preserved. Later repayments lower
+  the open balance without touching stock or counting as a second sale.
+  Customers with credit-sale history are protected from deletion.
 - Checkout locks the sale and variants in deterministic ID order, aggregates
   duplicate variant requirements, validates stock, writes negative movements,
   and marks the sale completed atomically.
@@ -699,8 +717,8 @@ still authoritative.
   exponential delays of 10, 20, and 40 seconds.
 - Cancellation is allowed only from completed state, restores stock through
   positive adjustments, and marks the sale cancelled. Payment and Digipay
-  markup snapshots are retained; automatic provider refunds are outside this
-  MVP.
+  markup snapshots and repayment history are retained. The receivable is no
+  longer open; automatic refunds are outside this MVP.
 - If the store has enabled sale follow-up SMS and the sale has a customer,
   checkout also creates one `sale_followup_sms` event in the same transaction.
   Its due time and rendered message/recipient snapshot are stored in
@@ -901,9 +919,9 @@ npm run lint
 npm run build
 ```
 
-At last backend verification on 2026-12-13:
+At last backend verification on 2026-12-24:
 
-- Django: 232/232 tests passed
+- Django: 241/241 tests passed
 - Migration drift check: no changes detected
 - OpenAPI validation: zero errors and one non-blocking enum-name collision
   warning for repeated `status` choice field names

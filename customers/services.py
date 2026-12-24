@@ -1,7 +1,23 @@
 from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 
 from customers.models import Customer
 
+
+class CustomerHasCreditSales(Exception):
+    pass
+
+
+def delete_customer(*, customer):
+    try:
+        with transaction.atomic():
+            customer.delete()
+    except IntegrityError as error:
+        # A concurrent checkout can attach credit while deletion is in flight.
+        diagnostic = getattr(error.__cause__, 'diag', None)
+        if getattr(diagnostic, 'constraint_name', None) == 'sale_credit_requires_customer':
+            raise CustomerHasCreditSales from error
+        raise
 
 
 def create_customer(*, store, full_name, phone_number, gender=None, age=None):
