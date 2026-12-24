@@ -1,6 +1,6 @@
 # Inventory SaaS — AI Project Handoff
 
-Last verified: 2026-12-08
+Last verified: 2026-12-13
 Backend repository: `mohrezvelayati/inventory-SaaS`
 Frontend repository: `mohrezvelayati/inventory-saas-frontend`
 
@@ -281,13 +281,14 @@ manage_customers
 manage_wanted
 view_dashboard
 manage_members
+manage_sms
 ```
 
 Default capability assignments:
 
 | Role | Defaults |
 | --- | --- |
-| manager | all nine capabilities |
+| manager | all ten capabilities |
 | seller | `create_sale`, `view_sales`, `view_inventory`, `view_dashboard` |
 | admin | seller defaults plus `manage_wanted` |
 
@@ -299,6 +300,10 @@ defaults but intentionally do not delete custom assignments.
 Only a manager may list/edit/delete members, assign/revoke capabilities, create
 or revoke invitations, or update store settings. Services prevent changing
 one's own role, removing oneself, and removing/demoting the last manager.
+SMS management is different: managers have implicit access, while a seller or
+admin may use every SMS settings, history, audience, campaign, and recipient
+endpoint only when a manager assigns `manage_sms`. It is not a default employee
+capability and revoking it takes effect on the next request.
 
 Frontend `PermissionGate` improves UX but is not security. Backend permission
 classes and tenant-scoped querysets are mandatory.
@@ -508,7 +513,7 @@ internal outbox record; no notification API is exposed.
 | GET | `/dashboard/` |
 | GET | `/dashboard/reports/` |
 
-Manager-only notification endpoints:
+Notification endpoints requiring manager role or `manage_sms`:
 
 | Method | Path | Notes |
 | --- | --- | --- |
@@ -518,14 +523,15 @@ Manager-only notification endpoints:
 | GET/POST | `/notifications/sms-campaigns/` | List campaigns or create a selected/all-matching personalized campaign |
 | GET | `/notifications/sms-campaigns/{campaign_id}/recipients/` | Paginated per-recipient campaign delivery audit |
 
-Manual campaigns are manager-only and tenant-scoped. `selected` campaigns take
-explicit `customer_ids`; `all_matching` campaigns store and apply the validated
-audience filters. Templates allow only `{customer_name}` and `{store_name}`, and
-the rendered text, phone number, and customer name are snapshotted per
-recipient. The default campaign cap is 500 recipients. Campaign creation
-commits before Celery dispatch is enqueued; the worker rechecks that the
-customer still exists in the same store and records pending/sent/failed/
-cancelled state, attempts, provider ID, and error for every recipient.
+Manual campaigns are tenant-scoped and require manager role or `manage_sms`.
+`selected` campaigns take explicit `customer_ids`; `all_matching` campaigns
+store and apply the validated audience filters. Templates allow only
+`{customer_name}` and `{store_name}`, and the rendered text, phone number, and
+customer name are snapshotted per recipient. The default campaign cap is 500
+recipients. Campaign creation commits before Celery dispatch is enqueued; the
+worker rechecks that the customer still exists in the same store and records
+pending/sent/failed/cancelled state, attempts, provider ID, and error for every
+recipient.
 
 Customer records carry `full_name`, `phone_number` (required), `gender`
 (required, `male`|`female`, with `آقا`/`خانم` labels), an optional `age`
@@ -895,9 +901,9 @@ npm run lint
 npm run build
 ```
 
-At last backend verification on 2026-12-08:
+At last backend verification on 2026-12-13:
 
-- Django: 230/230 tests passed
+- Django: 232/232 tests passed
 - Migration drift check: no changes detected
 - OpenAPI validation: zero errors and one non-blocking enum-name collision
   warning for repeated `status` choice field names
@@ -1037,6 +1043,8 @@ Important completed phases, based on Git history and current code:
   Celery Beat dispatch, SMS.ir delivery, and tenant-scoped delivery history
 - Manual SMS campaigns with audience filters, customer/store personalization,
   bounded recipients, and per-recipient delivery audit
+- Assignable `manage_sms` capability for employee access to the full
+  tenant-scoped SMS workflow
 - Backward-compatible split sale payments with Digipay markup snapshots and
   atomic checkout validation
 

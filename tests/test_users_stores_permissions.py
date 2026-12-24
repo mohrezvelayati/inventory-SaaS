@@ -839,6 +839,7 @@ class CapabilityPermissionTests(TestCase):
             ('manage_customers', '/api/v1/customers/'),
             ('manage_wanted', '/api/v1/wanted/'),
             ('view_dashboard', '/api/v1/dashboard/'),
+            ('manage_sms', '/api/v1/notifications/sms-settings/'),
         ]
 
         for code, path in cases:

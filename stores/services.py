@@ -21,7 +21,7 @@ ROLE_PERMISSIONS = {
     StoreMembership.RoleChoices.MANAGER: [
         'manage_catalog', 'view_inventory', 'manage_inventory',
         'create_sale', 'view_sales', 'manage_customers',
-        'manage_wanted', 'view_dashboard', 'manage_members',
+        'manage_wanted', 'view_dashboard', 'manage_members', 'manage_sms',
     ],
     StoreMembership.RoleChoices.SELLER: [
         'create_sale', 'view_sales', 'view_inventory', 'view_dashboard',

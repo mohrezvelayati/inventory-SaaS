@@ -177,6 +177,7 @@ manage_customers
 manage_wanted
 view_dashboard
 manage_members
+manage_sms
 ```
 
 Default assignments:
@@ -240,7 +241,8 @@ amounts exactly equal the final total. Sale responses expose `items_amount`,
 `digipay_markup_percent`, `digipay_markup_amount`, and read-only `payments`.
 Completed and cancelled sales retain these payment snapshots for audit.
 
-Managers configure the store's post-purchase SMS workflow through:
+Managers, or employees explicitly assigned `manage_sms`, configure the store's
+SMS workflow through:
 
 ```text
 GET/PATCH /api/v1/notifications/sms-settings/
@@ -253,13 +255,15 @@ GET       /api/v1/notifications/sms-campaigns/{campaign_id}/recipients/
 The setting supports a 5-minute to 30-day delay and a text template containing
 only the documented variables returned by the settings endpoint. Sales without
 a customer complete normally without scheduling SMS. Settings default to
-disabled and only the store manager can enable or change them. Customer API
-responses retain a read-only `sms_consent: true` compatibility value; it is not
-a stored or editable preference in this MVP.
+disabled. Managers have implicit access; `manage_sms` is not assigned to seller
+or admin by default and can be granted or revoked through the existing member
+permission APIs. Customer API responses retain a read-only
+`sms_consent: true` compatibility value; it is not a stored or editable
+preference in this MVP.
 
-Managers can also build one-time campaigns for explicitly selected customers
-or every customer matching name/phone search, gender, age, and completed-
-purchase date filters. Campaign templates support only
+Authorized SMS managers can also build one-time campaigns for explicitly
+selected customers or every customer matching name/phone search, gender, age,
+and completed-purchase date filters. Campaign templates support only
 `{customer_name}` and `{store_name}`. The backend creates one personalized,
 auditable recipient snapshot per customer and Celery delivers those rows in
 the background. Deleting a customer before delivery cancels that recipient.
@@ -364,9 +368,9 @@ only image paths, not the image files themselves.
   --file /tmp/inventory-openapi.yaml --validate
 ```
 
-Verified on 2026-12-08 with Python 3.12 and Django 5.2:
+Verified on 2026-12-13 with Python 3.12 and Django 5.2:
 
-- 230 Django tests passed against PostgreSQL
+- 232 Django tests passed against PostgreSQL
 - No pending model/migration changes
 - Django system check passed
 - OpenAPI validation reported zero errors
