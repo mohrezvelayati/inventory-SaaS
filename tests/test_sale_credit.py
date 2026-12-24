@@ -1,12 +1,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from threading import Barrier
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.db import close_old_connections
 from django.test import TestCase, TransactionTestCase
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
+from rest_framework.pagination import PageNumberPagination
 
 from inventory.models import InventoryMovement
 from sales.models import Sale
@@ -20,6 +22,7 @@ from tests.factories import (
 
 class CreditSaleTests(TestCase):
     debtors_url = '/api/v1/sales/debtors/'
+    debt_summary_url = '/api/v1/sales/debtors/summary/'
 
     @classmethod
     def setUpTestData(cls):
@@ -113,6 +116,9 @@ class CreditSaleTests(TestCase):
         self.assertEqual(self.client.get(self.repayments_url).data['count'], 2)
         self.assertEqual(self.client.get(open_url).data['count'], 0)
         self.assertEqual(self.client.get(self.debtors_url).data['count'], 0)
+        self.assertEqual(self.client.get(self.debt_summary_url).data, {
+            'outstanding_amount': '0', 'debtor_count': 0, 'open_invoice_count': 0,
+        })
         sale = self.client.get(self.sale_url).data
         self.assertEqual(sale['paid_amount'], '7000000')
         self.assertEqual(sale['credit_amount'], '2000000')
@@ -186,18 +192,33 @@ class CreditSaleTests(TestCase):
             },
         ])
 
+        with patch.object(PageNumberPagination, 'page_size', 1):
+            page = self.client.get(self.debtors_url)
+            self.assertEqual(len(page.data['results']), 1)
+            summary = self.client.get(self.debt_summary_url)
+        self.assertEqual(summary.status_code, 200, summary.data)
+        self.assertEqual(summary.data, {
+            'outstanding_amount': '5500000',
+            'debtor_count': 2,
+            'open_invoice_count': 3,
+        })
+
     def test_debtor_list_keeps_sales_permission_and_store_scope(self):
         self.assertEqual(self.checkout().status_code, 200)
         _, outside = create_store()
         outside_response = authenticated_client(outside.user).get(self.debtors_url)
         self.assertEqual(outside_response.status_code, 200)
         self.assertEqual(outside_response.data['count'], 0)
+        self.assertEqual(authenticated_client(outside.user).get(self.debt_summary_url).data, {
+            'outstanding_amount': '0', 'debtor_count': 0, 'open_invoice_count': 0,
+        })
 
         user = create_user()
         membership = StoreMembership.objects.create(store=self.store, user=user, role='seller')
         grant_permission(membership, 'manage_customers')
         client = authenticated_client(user)
         self.assertEqual(client.get(self.debtors_url).status_code, 403)
+        self.assertEqual(client.get(self.debt_summary_url).status_code, 403)
 
         grant_permission(membership, 'view_sales')
         response = client.get(self.debtors_url)

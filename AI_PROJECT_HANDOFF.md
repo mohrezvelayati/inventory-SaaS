@@ -457,6 +457,7 @@ History supports `product_id`, `variant_id`, `created_by_id`,
 | --- | --- |
 | GET | `/sales/` |
 | GET | `/sales/debtors/` |
+| GET | `/sales/debtors/summary/` |
 | POST | `/sales/create/` |
 | GET/DELETE | `/sales/{sale_id}/` |
 | POST | `/sales/{sale_id}/items/` |
@@ -519,6 +520,13 @@ and `open_invoice_count`. Repayments are totalled per invoice before grouping
 by customer, so several receipts do not duplicate that invoice's original
 credit. For the individual invoices, use
 `GET /sales/?customer_id={id}&outstanding=true`.
+
+`GET /sales/debtors/summary/` uses the same store scope and `view_sales`
+permission. It returns `outstanding_amount` (whole-toman string),
+`debtor_count`, and `open_invoice_count` across all open balances.
+The frontend displays these current balances in Reports, independent of the
+selected report dates. Home does not display a debt overview. Sales keeps the
+customer debtor list link, with no toggle between open debts and all sales.
 
 Completing a sale also persists a `sale_completed` NotificationEvent in the
 same database transaction when the store has configured a notification email.
