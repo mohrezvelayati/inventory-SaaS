@@ -106,6 +106,12 @@ class SaleDebtorSerializer(serializers.Serializer):
     open_invoice_count = serializers.IntegerField(read_only=True)
 
 
+class SaleDebtSummarySerializer(serializers.Serializer):
+    outstanding_amount = serializers.DecimalField(max_digits=None, decimal_places=0, read_only=True)
+    debtor_count = serializers.IntegerField(read_only=True)
+    open_invoice_count = serializers.IntegerField(read_only=True)
+
+
 class SaleSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(
         source="customer.full_name",

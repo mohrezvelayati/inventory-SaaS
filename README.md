@@ -278,6 +278,11 @@ recorded repayments, excludes cancelled, draft, and settled invoices, and
 sorts by highest balance first. Access requires `view_sales` and is limited
 to the current store.
 
+`GET /api/v1/sales/debtors/summary/` returns the current store's
+`outstanding_amount` (whole-toman string), `debtor_count`, and
+`open_invoice_count` across all open balances. It uses the same access rules
+as the debtor list and is independent of report dates and pagination.
+
 Managers, or employees explicitly assigned `manage_sms`, configure the store's
 SMS workflow through:
 

@@ -7,7 +7,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from django.http import Http404
 from django.shortcuts import get_object_or_404
-from django.db.models import Count, F, OuterRef, Q, Subquery, Sum
+from django.db.models import F, Q, Sum
 from django.db.models.functions import Coalesce
 from datetime import datetime
 from rest_framework.exceptions import ValidationError
@@ -18,6 +18,7 @@ from sales.api.serializers import (
     SaleCreateSerializer,
     SaleCompleteSerializer,
     SaleCreditRepaymentSerializer,
+    SaleDebtSummarySerializer,
     SaleDebtorSerializer,
     SaleItemCreateSerializer,
     SaleItemUpdateSerializer,
@@ -31,6 +32,8 @@ from sales.services import (
     delete_draft_sale,
     delete_sale_item,
     record_credit_repayment,
+    sale_debt_summary_for_store,
+    sale_debtors_for_store,
     update_sale_item,
 )
 from sales.models import Sale, SaleCreditRepayment, SaleItem
@@ -339,26 +342,23 @@ class SaleDebtorListView(generics.ListAPIView):
         except MembershipResolutionError as error:
             raise Http404("Store not found.") from error
 
-        # Sum receipts per invoice first so multiple receipts never multiply its credit.
-        repayments = (
-            SaleCreditRepayment.objects.filter(sale_id=OuterRef('pk'))
-            .values('sale_id')
-            .annotate(total=Sum('amount'))
-            .values('total')
+        return sale_debtors_for_store(membership.store_id).order_by(
+            '-outstanding_amount', 'customer_id',
         )
-        return (
-            Sale.objects.filter(
-                store_id=membership.store_id,
-                customer__store_id=membership.store_id,
-                status=Sale.StatusChoices.COMPLETED,
-                credit_amount__gt=0,
-            )
-            .alias(balance=F('credit_amount') - Coalesce(Subquery(repayments), Decimal('0')))
-            .filter(balance__gt=0)
-            .values('customer_id', customer_name=F('customer__full_name'))
-            .annotate(outstanding_amount=Sum('balance'), open_invoice_count=Count('pk'))
-            .order_by('-outstanding_amount', 'customer_id')
-        )
+
+
+class SaleDebtSummaryView(generics.GenericAPIView):
+    serializer_class = SaleDebtSummarySerializer
+    permission_classes = [IsAuthenticated, CanViewSales]
+
+    def get(self, request):
+        try:
+            membership = get_current_membership(request.user)
+        except MembershipResolutionError as error:
+            raise Http404("Store not found.") from error
+
+        totals = sale_debt_summary_for_store(membership.store_id)
+        return Response(self.get_serializer(totals).data)
 
 
 class SaleCreditRepaymentView(generics.ListCreateAPIView):

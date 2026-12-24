@@ -1,7 +1,8 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Max, Sum
+from django.db.models import Count, F, Max, OuterRef, Subquery, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -16,6 +17,42 @@ from notifications.services import (
     create_sale_followup_sms_event,
     enqueue_notification_event_after_commit,
 )
+
+
+def _open_credit_sales_for_store(store_id):
+    # Sum receipts per invoice first so multiple receipts never multiply its credit.
+    repayments = (
+        SaleCreditRepayment.objects.filter(sale_id=OuterRef('pk'))
+        .values('sale_id')
+        .annotate(total=Sum('amount'))
+        .values('total')
+    )
+    return (
+        Sale.objects.filter(
+            store_id=store_id,
+            customer__store_id=store_id,
+            status=Sale.StatusChoices.COMPLETED,
+            credit_amount__gt=0,
+        )
+        .annotate(balance=F('credit_amount') - Coalesce(Subquery(repayments), Decimal('0')))
+        .filter(balance__gt=0)
+    )
+
+
+def sale_debtors_for_store(store_id):
+    return (
+        _open_credit_sales_for_store(store_id)
+        .values('customer_id', customer_name=F('customer__full_name'))
+        .annotate(outstanding_amount=Sum('balance'), open_invoice_count=Count('pk'))
+    )
+
+
+def sale_debt_summary_for_store(store_id):
+    return _open_credit_sales_for_store(store_id).aggregate(
+        outstanding_amount=Sum('balance', default=Decimal('0')),
+        debtor_count=Count('customer_id', distinct=True),
+        open_invoice_count=Count('pk'),
+    )
 
 
 ### Create empty sale (Draft) ###
