@@ -99,6 +99,13 @@ class SaleCreditRepaymentSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
+class SaleDebtorSerializer(serializers.Serializer):
+    customer_id = serializers.IntegerField(read_only=True)
+    customer_name = serializers.CharField(read_only=True)
+    outstanding_amount = serializers.DecimalField(max_digits=20, decimal_places=0, read_only=True)
+    open_invoice_count = serializers.IntegerField(read_only=True)
+
+
 class SaleSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(
         source="customer.full_name",

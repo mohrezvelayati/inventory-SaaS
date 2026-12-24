@@ -19,6 +19,8 @@ from tests.factories import (
 
 
 class CreditSaleTests(TestCase):
+    debtors_url = '/api/v1/sales/debtors/'
+
     @classmethod
     def setUpTestData(cls):
         cls.store, cls.membership = create_store()
@@ -110,6 +112,7 @@ class CreditSaleTests(TestCase):
         self.assertEqual(self.repay('1').status_code, 400)
         self.assertEqual(self.client.get(self.repayments_url).data['count'], 2)
         self.assertEqual(self.client.get(open_url).data['count'], 0)
+        self.assertEqual(self.client.get(self.debtors_url).data['count'], 0)
         sale = self.client.get(self.sale_url).data
         self.assertEqual(sale['paid_amount'], '7000000')
         self.assertEqual(sale['credit_amount'], '2000000')
@@ -126,6 +129,7 @@ class CreditSaleTests(TestCase):
         self.assertEqual(self.client.get(self.repayments_url).data['count'], 1)
         self.assertEqual(self.repay('500000').status_code, 400)
         self.assertEqual(self.client.get('/api/v1/sales/?outstanding=true').data['count'], 0)
+        self.assertEqual(self.client.get(self.debtors_url).data['count'], 0)
         self.variant.refresh_from_db()
         self.assertEqual(self.variant.current_stock, 3)
 
@@ -148,6 +152,58 @@ class CreditSaleTests(TestCase):
         viewer = authenticated_client(user)
         self.assertEqual(viewer.get(self.repayments_url).status_code, 200)
         self.assertEqual(viewer.post(self.repayments_url, payload, format='json').status_code, 403)
+
+    def test_debtors_are_grouped_by_customer_after_subtracting_each_receipt(self):
+        self.assertEqual(self.checkout().status_code, 200)
+        self.assertEqual(self.repay('200000').status_code, 201)
+        self.assertEqual(self.repay('300000').status_code, 201)
+        second_customer = create_customer(self.store, full_name=self.customer.full_name)
+        for customer in (self.customer, second_customer):
+            sale = create_sale(self.store, self.membership, customer=customer)
+            create_sale_item(sale, self.variant)
+            complete_sale(
+                sale=sale,
+                user=self.membership.user,
+                credit_amount=Decimal('2000000'),
+                payments=[{'method': 'cash', 'amount': Decimal('5000000')}],
+            )
+
+        response = self.client.get(self.debtors_url)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['count'], 2)
+        self.assertEqual(response.data['results'], [
+            {
+                'customer_id': self.customer.pk,
+                'customer_name': self.customer.full_name,
+                'outstanding_amount': '3500000',
+                'open_invoice_count': 2,
+            },
+            {
+                'customer_id': second_customer.pk,
+                'customer_name': second_customer.full_name,
+                'outstanding_amount': '2000000',
+                'open_invoice_count': 1,
+            },
+        ])
+
+    def test_debtor_list_keeps_sales_permission_and_store_scope(self):
+        self.assertEqual(self.checkout().status_code, 200)
+        _, outside = create_store()
+        outside_response = authenticated_client(outside.user).get(self.debtors_url)
+        self.assertEqual(outside_response.status_code, 200)
+        self.assertEqual(outside_response.data['count'], 0)
+
+        user = create_user()
+        membership = StoreMembership.objects.create(store=self.store, user=user, role='seller')
+        grant_permission(membership, 'manage_customers')
+        client = authenticated_client(user)
+        self.assertEqual(client.get(self.debtors_url).status_code, 403)
+
+        grant_permission(membership, 'view_sales')
+        response = client.get(self.debtors_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['results'][0]['customer_id'], self.customer.pk)
+        self.assertNotIn('phone_number', response.data['results'][0])
 
 
 class ConcurrentRepaymentTests(TransactionTestCase):

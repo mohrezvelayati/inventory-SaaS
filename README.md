@@ -270,6 +270,14 @@ history; any necessary refund is handled outside the app. Customers
 linked to credit sales cannot be deleted, preserving invoice attribution.
 Sales reports still count invoice value once, not subsequent receipts.
 
+Use `GET /api/v1/sales/debtors/?page=1` for the paginated list of customers
+with outstanding balances. Each result contains `customer_id`,
+`customer_name`, `outstanding_amount` (a whole-toman string), and
+`open_invoice_count`. The API totals each customer's open invoices after all
+recorded repayments, excludes cancelled, draft, and settled invoices, and
+sorts by highest balance first. Access requires `view_sales` and is limited
+to the current store.
+
 Managers, or employees explicitly assigned `manage_sms`, configure the store's
 SMS workflow through:
 
@@ -399,7 +407,7 @@ only image paths, not the image files themselves.
 
 Verified on 2026-12-24 with Python 3.12 and Django 5.2:
 
-- 241 Django tests passed against PostgreSQL
+- 243 Django tests passed against PostgreSQL
 - No pending model/migration changes
 - Django system check passed
 - OpenAPI validation reported zero errors
