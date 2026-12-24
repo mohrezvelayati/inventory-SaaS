@@ -456,6 +456,7 @@ History supports `product_id`, `variant_id`, `created_by_id`,
 | Method | Path |
 | --- | --- |
 | GET | `/sales/` |
+| GET | `/sales/debtors/` |
 | POST | `/sales/create/` |
 | GET/DELETE | `/sales/{sale_id}/` |
 | POST | `/sales/{sale_id}/items/` |
@@ -509,6 +510,15 @@ POST fields: `method` (`cash|card|online`), positive `amount`, and UUID
 `request_id`. The same key and payload return the existing receipt (200);
 a new key creates a receipt (201). The sale row is locked before checking the
 balance, so concurrent receipts cannot overpay a sale.
+
+`GET /sales/debtors/` requires `view_sales` and returns one paginated row per
+current-store customer with a positive open balance, sorted by
+`outstanding_amount` descending, then `customer_id` ascending. Fields:
+`customer_id`, `customer_name`, `outstanding_amount` (whole-toman string),
+and `open_invoice_count`. Repayments are totalled per invoice before grouping
+by customer, so several receipts do not duplicate that invoice's original
+credit. For the individual invoices, use
+`GET /sales/?customer_id={id}&outstanding=true`.
 
 Completing a sale also persists a `sale_completed` NotificationEvent in the
 same database transaction when the store has configured a notification email.
@@ -921,7 +931,7 @@ npm run build
 
 At last backend verification on 2026-12-24:
 
-- Django: 241/241 tests passed
+- Django: 243/243 tests passed
 - Migration drift check: no changes detected
 - OpenAPI validation: zero errors and one non-blocking enum-name collision
   warning for repeated `status` choice field names

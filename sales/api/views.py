@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework.generics import CreateAPIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import generics, status
@@ -5,7 +7,8 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from django.http import Http404
 from django.shortcuts import get_object_or_404
-from django.db.models import F, Q, Sum
+from django.db.models import Count, F, OuterRef, Q, Subquery, Sum
+from django.db.models.functions import Coalesce
 from datetime import datetime
 from rest_framework.exceptions import ValidationError
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -15,6 +18,7 @@ from sales.api.serializers import (
     SaleCreateSerializer,
     SaleCompleteSerializer,
     SaleCreditRepaymentSerializer,
+    SaleDebtorSerializer,
     SaleItemCreateSerializer,
     SaleItemUpdateSerializer,
     SaleSerializer,
@@ -29,7 +33,7 @@ from sales.services import (
     record_credit_repayment,
     update_sale_item,
 )
-from sales.models import Sale, SaleItem
+from sales.models import Sale, SaleCreditRepayment, SaleItem
 from stores.services import get_current_membership, MembershipResolutionError
 from sales.permissions import CanCreateSale, CanViewSales
 
@@ -323,6 +327,38 @@ class SaleListView(generics.ListAPIView):
             raise ValidationError({
                 name: "Date must use YYYY-MM-DD format."
             }) from error
+
+
+class SaleDebtorListView(generics.ListAPIView):
+    serializer_class = SaleDebtorSerializer
+    permission_classes = [IsAuthenticated, CanViewSales]
+
+    def get_queryset(self):
+        try:
+            membership = get_current_membership(self.request.user)
+        except MembershipResolutionError as error:
+            raise Http404("Store not found.") from error
+
+        # Sum receipts per invoice first so multiple receipts never multiply its credit.
+        repayments = (
+            SaleCreditRepayment.objects.filter(sale_id=OuterRef('pk'))
+            .values('sale_id')
+            .annotate(total=Sum('amount'))
+            .values('total')
+        )
+        return (
+            Sale.objects.filter(
+                store_id=membership.store_id,
+                customer__store_id=membership.store_id,
+                status=Sale.StatusChoices.COMPLETED,
+                credit_amount__gt=0,
+            )
+            .alias(balance=F('credit_amount') - Coalesce(Subquery(repayments), Decimal('0')))
+            .filter(balance__gt=0)
+            .values('customer_id', customer_name=F('customer__full_name'))
+            .annotate(outstanding_amount=Sum('balance'), open_invoice_count=Count('pk'))
+            .order_by('-outstanding_amount', 'customer_id')
+        )
 
 
 class SaleCreditRepaymentView(generics.ListCreateAPIView):
