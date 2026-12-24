@@ -5,15 +5,16 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from django.http import Http404
 from django.shortcuts import get_object_or_404
-from django.db.models import Q
+from django.db.models import F, Q, Sum
 from datetime import datetime
 from rest_framework.exceptions import ValidationError
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 
 
 from sales.api.serializers import (
     SaleCreateSerializer,
     SaleCompleteSerializer,
+    SaleCreditRepaymentSerializer,
     SaleItemCreateSerializer,
     SaleItemUpdateSerializer,
     SaleSerializer,
@@ -25,6 +26,7 @@ from sales.services import (
     create_sale,
     delete_draft_sale,
     delete_sale_item,
+    record_credit_repayment,
     update_sale_item,
 )
 from sales.models import Sale, SaleItem
@@ -171,6 +173,7 @@ class SaleCompleteView(APIView):
             digipay_markup_percent=serializer.validated_data[
                 'digipay_markup_percent'
             ],
+            credit_amount=serializer.validated_data['credit_amount'],
         )
 
         return Response(
@@ -204,6 +207,7 @@ class SaleDetailView(generics.RetrieveDestroyAPIView):
         return (
             Sale.objects
             .filter(store=membership.store)
+            .annotate(repaid_amount=Sum('credit_repayments__amount', default=0))
             .select_related('customer')
             .prefetch_related(
                 'items__variant__product',
@@ -215,6 +219,10 @@ class SaleDetailView(generics.RetrieveDestroyAPIView):
         delete_draft_sale(sale=instance)
 
 
+@extend_schema(parameters=[
+    OpenApiParameter('outstanding', bool, description='Filter sales by whether they have open credit.'),
+    OpenApiParameter('customer_id', int, description='Filter by the current-store customer ID.'),
+])
 class SaleListView(generics.ListAPIView):
     serializer_class = SaleSerializer
     permission_classes = [IsAuthenticated, CanViewSales]
@@ -225,7 +233,29 @@ class SaleListView(generics.ListAPIView):
         except MembershipResolutionError as error:
             raise Http404("Store Not Found") from error
 
-        sales = Sale.objects.filter(store=membership.store)
+        sales = Sale.objects.filter(store=membership.store).annotate(
+            repaid_amount=Sum('credit_repayments__amount', default=0),
+        )
+
+        customer_id = self.request.query_params.get("customer_id")
+        if customer_id is not None:
+            try:
+                customer_id = int(customer_id)
+            except ValueError as error:
+                raise ValidationError({"customer_id": "Use a positive integer."}) from error
+            if not 0 < customer_id <= 2**63 - 1:
+                raise ValidationError({"customer_id": "Use a valid positive integer."})
+            sales = sales.filter(customer_id=customer_id)
+
+        outstanding = self.request.query_params.get("outstanding")
+        if outstanding is not None:
+            open_credit = Q(status=Sale.StatusChoices.COMPLETED, credit_amount__gt=F('repaid_amount'))
+            if outstanding == "true":
+                sales = sales.filter(open_credit)
+            elif outstanding == "false":
+                sales = sales.exclude(open_credit)
+            else:
+                raise ValidationError({"outstanding": "Use true or false."})
 
         status_filter = self.request.query_params.get("status")
         channel_filter = self.request.query_params.get("channel")
@@ -293,6 +323,41 @@ class SaleListView(generics.ListAPIView):
             raise ValidationError({
                 name: "Date must use YYYY-MM-DD format."
             }) from error
+
+
+class SaleCreditRepaymentView(generics.ListCreateAPIView):
+    serializer_class = SaleCreditRepaymentSerializer
+    permission_classes = [IsAuthenticated, CanViewSales]
+
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            return [IsAuthenticated(), CanCreateSale()]
+        return super().get_permissions()
+
+    def get_sale(self):
+        try:
+            membership = get_current_membership(self.request.user)
+        except MembershipResolutionError as error:
+            raise Http404("Sale not found.") from error
+        return get_object_or_404(Sale, pk=self.kwargs['sale_id'], store_id=membership.store_id)
+
+    def get_queryset(self):
+        return self.get_sale().credit_repayments.order_by('-created_at', '-id')
+
+    @extend_schema(responses={200: SaleCreditRepaymentSerializer, 201: SaleCreditRepaymentSerializer})
+    def create(self, request, *args, **kwargs):
+        sale = self.get_sale()
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        repayment, created = record_credit_repayment(
+            sale=sale,
+            user=request.user,
+            **serializer.validated_data,
+        )
+        return Response(
+            self.get_serializer(repayment).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
 
 
 @extend_schema(

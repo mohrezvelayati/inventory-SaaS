@@ -18,6 +18,7 @@ class Sale(models.Model):
         CARD = "card", "کارت پوز"
         ONLINE = "online", "آنلاین(کارت به کارت)"
         DIGIPAY = "digipay", "دیجی‌پی"
+        CREDIT = "credit", "نسیه"
         MIXED = "mixed", "ترکیبی"
 
     class StatusChoices(models.TextChoices):
@@ -34,6 +35,7 @@ class Sale(models.Model):
     status = models.CharField(max_length=20,choices=StatusChoices.choices,default=StatusChoices.DRAFT)
     sale_number = models.PositiveBigIntegerField(null=True, blank=True)
     total_amount = models.DecimalField(max_digits=12, decimal_places=0, default=0)
+    credit_amount = models.DecimalField(max_digits=12, decimal_places=0, default=0)
     digipay_markup_percent = models.DecimalField(
         max_digits=5,
         decimal_places=2,
@@ -63,6 +65,15 @@ class Sale(models.Model):
             models.CheckConstraint(
                 condition=models.Q(digipay_markup_amount__gte=0),
                 name='sale_digipay_markup_amount_nonnegative',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(credit_amount__gte=0, credit_amount__lte=models.F('total_amount'))
+                | models.Q(credit_amount=0),
+                name='sale_credit_amount_range',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(credit_amount=0) | models.Q(customer__isnull=False),
+                name='sale_credit_requires_customer',
             ),
         ]
         indexes = [
@@ -133,3 +144,24 @@ class SalePayment(models.Model):
 
     def __str__(self):
         return f"Sale {self.sale_id} | {self.method} | {self.amount}"
+
+
+class SaleCreditRepayment(models.Model):
+
+    class MethodChoices(models.TextChoices):
+        CASH = SalePayment.MethodChoices.CASH, "نقد"
+        CARD = SalePayment.MethodChoices.CARD, "کارت پوز"
+        ONLINE = SalePayment.MethodChoices.ONLINE, "کارت به کارت"
+
+    sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name="credit_repayments")
+    recorded_by = models.ForeignKey("users.User", on_delete=models.SET_NULL, null=True)
+    method = models.CharField(max_length=20, choices=MethodChoices.choices)
+    amount = models.DecimalField(max_digits=12, decimal_places=0)
+    request_id = models.UUIDField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["sale", "request_id"], name="unique_sale_credit_repayment_request"),
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="sale_credit_repayment_positive"),
+        ]

@@ -7,6 +7,7 @@ from django.db.models.functions import Coalesce
 
 from customers.models import Customer
 from customers.api.serializers import CustomerSerializer
+from customers.services import CustomerHasCreditSales, delete_customer
 from sales.models import Sale
 from stores.services import get_current_membership, MembershipResolutionError
 from customers.permissions import CanManageCustomers
@@ -135,3 +136,9 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
             raise Http404('Store Not Found') from error
 
         return Customer.objects.filter(store_id=membership.store_id)
+
+    def perform_destroy(self, instance):
+        try:
+            delete_customer(customer=instance)
+        except CustomerHasCreditSales as error:
+            raise ValidationError({'customer': 'Customers linked to credit sales cannot be deleted.'}) from error

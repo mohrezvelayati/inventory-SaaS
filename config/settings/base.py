@@ -160,6 +160,8 @@ SPECTACULAR_SETTINGS = {
         "InvitationRoleEnum": "stores.models.StoreInvitation.RoleChoices",
         "InvitationStatusEnum": "stores.models.StoreInvitation.StatusChoices",
         "SaleStatusEnum": "sales.models.Sale.StatusChoices",
+        "MethodEnum": "sales.models.SalePayment.MethodChoices",
+        "SaleCreditRepaymentMethodEnum": "sales.models.SaleCreditRepayment.MethodChoices",
     },
 }
 

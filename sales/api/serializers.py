@@ -1,9 +1,10 @@
 from decimal import Decimal
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from catalog.models import ProductVariant
-from sales.models import Sale, SaleItem, SalePayment
+from sales.models import Sale, SaleCreditRepayment, SaleItem, SalePayment
 from customers.models import Customer
 from stores.services import get_current_membership, MembershipResolutionError
 
@@ -58,6 +59,13 @@ class SaleCompleteSerializer(serializers.Serializer):
         many=True,
         required=False,
     )
+    credit_amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=0,
+        min_value=Decimal("0"),
+        required=False,
+        default=Decimal("0"),
+    )
     digipay_markup_percent = serializers.DecimalField(
         max_digits=5,
         decimal_places=2,
@@ -77,6 +85,18 @@ class SaleCompleteSerializer(serializers.Serializer):
 
         return payments
 
+
+class SaleCreditRepaymentSerializer(serializers.ModelSerializer):
+    amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=0,
+        min_value=Decimal("1"),
+    )
+
+    class Meta:
+        model = SaleCreditRepayment
+        fields = ["id", "method", "amount", "request_id", "created_at"]
+        read_only_fields = ["id", "created_at"]
 
 
 class SaleSerializer(serializers.ModelSerializer):
@@ -98,6 +118,21 @@ class SaleSerializer(serializers.ModelSerializer):
         many=True,
         read_only=True,
     )
+    repaid_amount = serializers.DecimalField(max_digits=12, decimal_places=0, read_only=True)
+    paid_amount = serializers.SerializerMethodField()
+    outstanding_amount = serializers.SerializerMethodField()
+
+    @extend_schema_field(serializers.DecimalField(max_digits=12, decimal_places=0))
+    def get_paid_amount(self, sale):
+        if sale.status == Sale.StatusChoices.DRAFT:
+            return "0"
+        return str(sale.total_amount - sale.credit_amount + sale.repaid_amount)
+
+    @extend_schema_field(serializers.DecimalField(max_digits=12, decimal_places=0))
+    def get_outstanding_amount(self, sale):
+        if sale.status != Sale.StatusChoices.COMPLETED:
+            return "0"
+        return str(sale.credit_amount - sale.repaid_amount)
 
     class Meta:
         model = Sale
@@ -114,11 +149,16 @@ class SaleSerializer(serializers.ModelSerializer):
             "digipay_markup_percent",
             "digipay_markup_amount",
             "total_amount",
+            "credit_amount",
+            "repaid_amount",
+            "paid_amount",
+            "outstanding_amount",
             "payments",
             "items",
             "created_at",
             "completed_at",
         ]
+        read_only_fields = ["credit_amount"]
 
 
 class SaleCreateSerializer(serializers.Serializer):
@@ -152,6 +192,10 @@ class SaleCreateSerializer(serializers.Serializer):
         read_only=True,
     )
     total_amount = serializers.DecimalField(max_digits=12, decimal_places=0, read_only=True)
+    credit_amount = serializers.DecimalField(max_digits=12, decimal_places=0, read_only=True)
+    repaid_amount = serializers.DecimalField(max_digits=12, decimal_places=0, read_only=True, default=Decimal("0"))
+    paid_amount = serializers.DecimalField(max_digits=12, decimal_places=0, read_only=True, default=Decimal("0"))
+    outstanding_amount = serializers.DecimalField(max_digits=12, decimal_places=0, read_only=True, default=Decimal("0"))
     payments = SalePaymentSerializer(many=True, read_only=True)
     items = SaleItemSerializer(many=True, read_only=True)
     created_at = serializers.DateTimeField(read_only=True)

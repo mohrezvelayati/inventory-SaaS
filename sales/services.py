@@ -5,7 +5,7 @@ from django.db.models import Max, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from sales.models import Sale, SaleItem, SalePayment
+from sales.models import Sale, SaleCreditRepayment, SaleItem, SalePayment
 from stores.models import Store
 from inventory.services import create_inventory_movement
 from catalog.models import ProductVariant
@@ -220,8 +220,14 @@ def validate_sale_stock(*, required_quantities, locked_variants):
 
 
 
-def prepare_sale_payments(*, sale, items_amount, payments, markup_percent):
+def prepare_sale_payments(*, sale, items_amount, payments, markup_percent, credit_amount):
     markup_percent = Decimal(markup_percent)
+
+    if credit_amount < 0 or credit_amount != credit_amount.to_integral_value():
+        raise ValidationError({'credit_amount': 'Use a non-negative whole toman amount.'})
+
+    if credit_amount and sale.customer_id is None:
+        raise ValidationError({'customer': 'A customer is required for a credit sale.'})
 
     if markup_percent < 0 or markup_percent > 100:
         raise ValidationError({
@@ -229,9 +235,11 @@ def prepare_sale_payments(*, sale, items_amount, payments, markup_percent):
         })
 
     if payments is None:
-        if sale.payment_method == Sale.PaymentChoices.MIXED:
+        if credit_amount or sale.payment_method in (
+            Sale.PaymentChoices.CREDIT, Sale.PaymentChoices.MIXED,
+        ):
             raise ValidationError({
-                'payments': 'Payment details are required for a mixed payment.'
+                'payments': 'Provide a payment breakdown for mixed or credit checkout.'
             })
 
         payment_methods = [sale.payment_method]
@@ -282,6 +290,9 @@ def prepare_sale_payments(*, sale, items_amount, payments, markup_percent):
     ).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
     total_amount = items_amount + markup_amount
 
+    if credit_amount > total_amount:
+        raise ValidationError({'credit_amount': 'Credit cannot exceed the final sale total.'})
+
     if normalized_payments is None:
         normalized_payments = []
         if total_amount > 0:
@@ -295,12 +306,14 @@ def prepare_sale_payments(*, sale, items_amount, payments, markup_percent):
         Decimal('0'),
     )
 
-    if payments_total != total_amount:
+    if payments_total + credit_amount != total_amount:
         raise ValidationError({
-            'payments': 'The sum of payments must equal the final sale total.'
+            'payments': 'Payments plus credit must equal the final sale total.'
         })
 
-    if len(normalized_payments) > 1:
+    if credit_amount:
+        payment_method = Sale.PaymentChoices.MIXED if normalized_payments else Sale.PaymentChoices.CREDIT
+    elif len(normalized_payments) > 1:
         payment_method = Sale.PaymentChoices.MIXED
     elif normalized_payments:
         payment_method = normalized_payments[0]['method']
@@ -324,6 +337,7 @@ def complete_sale(
     user,
     payments=None,
     digipay_markup_percent=Decimal('0'),
+    credit_amount=Decimal('0'),
 ):
     sale = Sale.objects.select_for_update().get(pk=sale.pk) # Fetch and lock the sale to prevent concurrent completion
 
@@ -348,6 +362,7 @@ def complete_sale(
         items_amount=items_amount,
         payments=payments,
         markup_percent=digipay_markup_percent,
+        credit_amount=credit_amount,
     )
 
     required_quantities = list(
@@ -409,6 +424,7 @@ def complete_sale(
     sale.digipay_markup_percent = payment_result['markup_percent']
     sale.digipay_markup_amount = payment_result['markup_amount']
     sale.total_amount = payment_result['total_amount']
+    sale.credit_amount = credit_amount
 
     sale.save(
         update_fields=[
@@ -419,6 +435,7 @@ def complete_sale(
             'digipay_markup_percent',
             'digipay_markup_amount',
             'total_amount',
+            'credit_amount',
         ]
     )
 
@@ -443,6 +460,41 @@ def complete_sale(
     schedule_dashboard_cache_invalidation(sale.store_id)
 
     return sale
+
+
+@transaction.atomic
+def record_credit_repayment(*, sale, user, method, amount, request_id):
+    sale = Sale.objects.select_for_update().get(pk=sale.pk, store_id=sale.store_id)
+
+    try:
+        existing = sale.credit_repayments.get(request_id=request_id)
+    except SaleCreditRepayment.DoesNotExist:
+        pass
+    else:
+        if existing.amount != amount or existing.method != method:
+            raise ValidationError({'request_id': 'This request ID was used for a different repayment.'})
+        return existing, False
+
+    if sale.status != Sale.StatusChoices.COMPLETED or not sale.credit_amount:
+        raise ValidationError({'sale': 'Only completed credit sales can accept repayments.'})
+
+    if method not in SaleCreditRepayment.MethodChoices.values:
+        raise ValidationError({'method': 'Unsupported repayment method.'})
+
+    if amount <= 0 or amount != amount.to_integral_value():
+        raise ValidationError({'amount': 'Use a positive whole toman amount.'})
+
+    repaid = sale.credit_repayments.aggregate(total=Sum('amount', default=Decimal('0')))['total']
+    if amount > sale.credit_amount - repaid:
+        raise ValidationError({'amount': 'Repayment cannot exceed the outstanding amount.'})
+
+    repayment = sale.credit_repayments.create(
+        recorded_by=user,
+        method=method,
+        amount=amount,
+        request_id=request_id,
+    )
+    return repayment, True
 
 
 

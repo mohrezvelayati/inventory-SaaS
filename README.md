@@ -38,8 +38,8 @@ in this environment.
   individual pricing, bulk sale-price updates, search, filtering, and ordering
 - Cached stock balances backed by an inventory movement audit trail
 - Atomic batch purchase entry across sized and sizeless products
-- Draft sales, editable line items, atomic checkout, split payments, Digipay
-  markup snapshots, and cancellation
+- Draft sales, atomic checkout, split payments, Digipay markup, customer credit
+  and repayments, and cancellation
 - Asynchronous sale-completion email notifications backed by a persistent
   outbox and bounded Celery retries
 - Per-store delayed post-purchase SMS settings plus manual campaigns with
@@ -145,7 +145,7 @@ API View -> Serializer validation -> Service -> Model / PostgreSQL
 - Checkout locks the Sale and Variants, aggregates duplicate Variant demand,
   validates stock, creates movements, and completes the Sale atomically.
 - Checkout accepts an optional payment breakdown. Payment rows must be unique
-  by method and their sum must equal the final invoice total.
+  by method, and their sum plus any credit must equal the final invoice total.
 - Digipay can be combined with cash, POS card, or card transfer. It requires a
   selected customer, and any Digipay markup is calculated on the discounted
   item total without changing the catalog or `SaleItem` price snapshots.
@@ -236,10 +236,39 @@ new split Digipay checkout sends the payment breakdown and markup percentage:
 ```
 
 `POST /api/v1/sales/{sale_id}/complete/` recalculates the item total on the
-backend, rounds the markup to one toman, and rejects checkout unless payment
-amounts exactly equal the final total. Sale responses expose `items_amount`,
+backend, rounds the markup to one toman, and requires payments plus credit
+to match the final total. Sale responses expose `items_amount`,
 `digipay_markup_percent`, `digipay_markup_amount`, and read-only `payments`.
 Completed and cancelled sales retain these payment snapshots for audit.
+
+To sell on credit, select a customer on the draft and send a separate
+`credit_amount` at checkout. For a 7,000,000 toman invoice, for example:
+
+```json
+{
+  "payments": [{"method": "cash", "amount": "5000000"}],
+  "credit_amount": "2000000"
+}
+```
+
+An entirely unpaid sale sends `payments: []` and the full total as credit.
+Credit can be combined with any of the existing checkout payment methods.
+Stock is deducted once at normal checkout. The sale exposes `credit_amount`
+(original credit), `repaid_amount`, `paid_amount` and `outstanding_amount`
+as whole-toman strings. `payment_method` is `credit` for credit-only
+checkout and `mixed` when combined with a checkout payment.
+
+Use `GET /api/v1/sales/?outstanding=true&customer_id={id}` for open
+invoices (the customer filter is optional). Use GET or POST
+`/api/v1/sales/{sale_id}/credit-repayments/` to list or record later
+receipts. POST accepts `method` (`cash`, `card`, `online`), a positive
+whole-toman `amount`, and a UUID `request_id`. Reuse the same UUID only
+when retrying the same receipt: a new receipt returns 201 and a matching
+retry returns 200. Later receipts do not modify prices, inventory, or the
+original payments. Cancelling a sale closes its debt but keeps receipt
+history; any necessary refund is handled outside the app. Customers
+linked to credit sales cannot be deleted, preserving invoice attribution.
+Sales reports still count invoice value once, not subsequent receipts.
 
 Managers, or employees explicitly assigned `manage_sms`, configure the store's
 SMS workflow through:
@@ -368,9 +397,9 @@ only image paths, not the image files themselves.
   --file /tmp/inventory-openapi.yaml --validate
 ```
 
-Verified on 2026-12-13 with Python 3.12 and Django 5.2:
+Verified on 2026-12-24 with Python 3.12 and Django 5.2:
 
-- 232 Django tests passed against PostgreSQL
+- 241 Django tests passed against PostgreSQL
 - No pending model/migration changes
 - Django system check passed
 - OpenAPI validation reported zero errors
